@@ -24,7 +24,11 @@ pub fn target_video_bitrate(
     headroom: f64,
     source_video_kbps: Option<u32>,
 ) -> Result<BitrateCalc, PlanError> {
-    if !duration_sec.is_finite() || duration_sec <= 0.0 || !target_mb.is_finite() {
+    if !duration_sec.is_finite()
+        || duration_sec <= 0.0
+        || !target_mb.is_finite()
+        || !headroom.is_finite()
+    {
         return Err(PlanError::InvalidDuration);
     }
 

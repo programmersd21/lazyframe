@@ -8,6 +8,8 @@ the render runner reads ffmpeg progress from stdout and drains stderr on a separ
 
 ffmpeg's `-progress pipe:1` output includes `out_time_us`. the parser prefers that key and treats `out_time_ms` as microseconds only when `out_time_us` is absent.
 
+all ffmpeg worker commands use argument vectors and `-nostdin`; user paths are passed as individual process arguments. waveform data is returned only after stdout is fully drained and ffmpeg exits successfully.
+
 ## seeking and stream copy
 
 input seeking uses `-ss` before `-i` for faster seeking. with stream copy, `-avoid_negative_ts make_zero` helps normalize timestamps after seeking. stream-copy trim points may be constrained by source keyframes; they are not frame-accurate cuts.
@@ -15,6 +17,8 @@ input seeking uses `-ss` before `-i` for faster seeking. with stream copy, `-avo
 ## two-pass encoding
 
 the first pass omits audio and writes statistics to a per-render passlog directory. it sends video to the platform null device (`NUL` on windows, `/dev/null` elsewhere). pass logs are removed after success, cancellation, or failure.
+
+the render worker drains stderr independently, reaps each process, and only installs a completed file when the destination does not already exist. the final install uses a same-filesystem hard link to avoid a check-then-overwrite race; output directories that do not support hard links will report a finalization error rather than replace an existing file.
 
 ## crop and scale
 

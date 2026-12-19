@@ -156,7 +156,11 @@ fn main() -> ExitCode {
             }
         };
         app.picker = Some(picker);
-        app.preview_worker = Some(PreviewWorker::spawn(cli.file.clone()));
+        app.preview_worker = Some(PreviewWorker::spawn(
+            cli.file.clone(),
+            app.meta.width,
+            app.meta.height,
+        ));
         app.kf_rx = Some(spawn_keyframe_scan(cli.file.clone()));
         app.request_preview_now();
     } else if !app.meta.is_audio_only() {

@@ -1,9 +1,9 @@
 [package]
 name = "lazyframe"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.90.0"
-description = "single-binary tui for everyday ffmpeg work"
+description = "terminal video editor for everyday ffmpeg work"
 license = "MIT"
 repository = "https://github.com/programmersd21/lazyframe"
 readme = "README.md"

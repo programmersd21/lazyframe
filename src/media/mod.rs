@@ -4,4 +4,5 @@ pub mod cache;
 pub mod keyframes;
 pub mod overlay;
 pub mod preview;
+pub mod task;
 pub mod waveform;

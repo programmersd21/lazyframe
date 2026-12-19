@@ -24,7 +24,7 @@ use crate::ffmpeg::runner::{RenderEvent, RenderJob};
 use crate::media::cache::{FrameCache, FrameKey};
 use crate::media::keyframes::{next_keyframe, prev_keyframe, snap_before};
 use crate::media::overlay::apply_crop_overlay;
-use crate::media::preview::PreviewWorker;
+use crate::media::preview::{MAX_PREVIEW_PX_W, MIN_PREVIEW_PX_W, PreviewWorker};
 use crate::theme::{Palette, ThemeKind};
 use crate::timecode::format_filename;
 use crate::ui::layout::PaneLayout;
@@ -163,9 +163,9 @@ pub struct App {
     pub redo_stack: Vec<Settings>,
     pub keyframes: Vec<f64>,
     pub keyframes_ready: bool,
-    pub kf_rx: Option<mpsc::Receiver<Vec<f64>>>,
+    pub kf_rx: Option<crate::media::task::BackgroundTask<Vec<f64>>>,
     pub waveform: Vec<f32>,
-    pub waveform_rx: Option<mpsc::Receiver<Vec<f32>>>,
+    pub waveform_rx: Option<crate::media::task::BackgroundTask<Vec<f32>>>,
     pub preview_worker: Option<PreviewWorker>,
     pub frame_cache: FrameCache,
     pub picker: Option<Picker>,
@@ -178,13 +178,18 @@ pub struct App {
     pub render_progress: Option<RenderProgress>,
     pub render_outcome: Option<RenderOutcome>,
     pub stderr_on_exit: Option<String>,
+    background_rx: mpsc::Receiver<String>,
+    status_tx: mpsc::Sender<String>,
     floor_armed: bool,
-    preset_idx: Option<usize>,
+    last_wheel_at: Option<Instant>,
+    last_playback_reseek: Option<Instant>,
+    pending_playback_reseek_at: Option<Instant>,
 }
 
 impl App {
     /// builds an `App` for the given probed media file. workers and picker are attached by `main.rs`.
     pub fn new(input_path: PathBuf, meta: MediaMeta, caps: Capabilities, config: Config) -> Self {
+        let (status_tx, background_rx) = mpsc::channel();
         let file_name = input_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -255,8 +260,12 @@ impl App {
             render_progress: None,
             render_outcome: None,
             stderr_on_exit: None,
+            background_rx,
+            status_tx,
             floor_armed: false,
-            preset_idx: None,
+            last_wheel_at: None,
+            last_playback_reseek: None,
+            pending_playback_reseek_at: None,
         };
         app.recompute_plan(false);
         app
@@ -467,7 +476,7 @@ impl App {
                                 7 => Some(4),
                                 8 => Some(5),
                                 9 => Some(6),
-                                10 => Some(9),
+                                10 => Some(7),
                                 _ => None,
                             };
                             if let Some(r) = mapped {
@@ -514,18 +523,24 @@ impl App {
                 }
             }
             MouseEventKind::ScrollUp => {
+                let now = Instant::now();
                 if in_rect(layout.settings) {
-                    self.focus = Focus::Settings;
-                    self.handle_action(Action::SettingsUp);
-                } else {
+                    if self.wheel_allowed(now, Duration::from_millis(45)) {
+                        self.focus = Focus::Settings;
+                        self.handle_action(Action::SettingsUp);
+                    }
+                } else if self.wheel_allowed(now, self.scrub_wheel_interval()) {
                     self.handle_action(Action::ScrubFrames(-1));
                 }
             }
             MouseEventKind::ScrollDown => {
+                let now = Instant::now();
                 if in_rect(layout.settings) {
-                    self.focus = Focus::Settings;
-                    self.handle_action(Action::SettingsDown);
-                } else {
+                    if self.wheel_allowed(now, Duration::from_millis(45)) {
+                        self.focus = Focus::Settings;
+                        self.handle_action(Action::SettingsDown);
+                    }
+                } else if self.wheel_allowed(now, self.scrub_wheel_interval()) {
                     self.handle_action(Action::ScrubFrames(1));
                 }
             }
@@ -533,35 +548,31 @@ impl App {
         }
     }
 
-    fn scrub_to_timeline_col(&mut self, col: u16, rect: ratatui::layout::Rect) {
-        let inner_x = rect.x + 2;
-        let inner_w = rect.width.saturating_sub(4).max(1) as f64;
-        let frac = ((col.saturating_sub(inner_x) as f64) / inner_w).clamp(0.0, 1.0);
-        let target = (frac * self.meta.duration_sec).clamp(0.0, self.meta.duration_sec);
-        if (target - self.playhead).abs() > 0.0001 {
-            self.playhead = target;
-            self.pending_preview_at = None;
-            let now = Instant::now();
-            if self.playing {
-                self.restart_audio_at(target);
-                if !self.meta.is_audio_only()
-                    && let Some(picker) = self.picker.clone()
-                {
-                    self.playback_stream = Some(crate::media::preview::PlaybackStream::spawn(
-                        self.input_path.clone(),
-                        target,
-                        self.meta.width,
-                        self.meta.height,
-                        self.last_preview_px_w,
-                        picker,
-                    ));
-                }
-            } else if now.duration_since(self.last_preview_req) >= Duration::from_millis(50) {
-                self.last_preview_req = now;
-                self.request_preview_now();
-            }
-            self.dirty = true;
+    fn wheel_allowed(&mut self, now: Instant, min_interval: Duration) -> bool {
+        if let Some(last) = self.last_wheel_at
+            && now.duration_since(last) < min_interval
+        {
+            return false;
         }
+        self.last_wheel_at = Some(now);
+        true
+    }
+
+    fn scrub_wheel_interval(&self) -> Duration {
+        let fps = if self.meta.fps.is_finite() && self.meta.fps > 0.0 {
+            self.meta.fps.clamp(1.0, 1000.0)
+        } else {
+            30.0
+        };
+        Duration::from_secs_f64((1.0 / fps).max(0.05))
+    }
+
+    fn scrub_to_timeline_col(&mut self, col: u16, rect: ratatui::layout::Rect) {
+        let Some(frac) = crate::ui::timeline_pane::timeline_fraction(rect, col) else {
+            return;
+        };
+        let target = (frac * self.meta.duration_sec).clamp(0.0, self.meta.duration_sec);
+        self.set_playhead(target);
     }
 
     /// executes one mapped user action.
@@ -653,27 +664,16 @@ impl App {
             Action::ToggleSnap => {
                 self.edit(|s| s.keyframe_snap = !s.keyframe_snap);
             }
-            Action::ToggleCrop => {
-                if self.meta.is_audio_only() {
-                    self.set_toast("no video stream to crop", true);
-                    return;
-                }
-                let (w, h) = (self.meta.width, self.meta.height);
-                self.edit(|s| {
-                    if s.crop.is_some() {
-                        s.crop = None;
-                    } else {
-                        s.crop = Some(CropBox { x: 0, y: 0, w, h }.even_aligned());
-                    }
-                });
-            }
+            Action::ToggleCrop => self.toggle_crop(),
             Action::CropPan(dx, dy) => self.pan_crop(dx, dy),
             Action::CropResize(dw, dh) => self.resize_crop(dw, dh),
             Action::CropCycleAspect => self.cycle_crop_aspect(),
             Action::CropReset => {
+                self.aspect = AspectRatio::Free;
                 if self.settings.crop.is_some() {
                     let (w, h) = (self.meta.width, self.meta.height);
                     self.edit(|s| s.crop = Some(CropBox { x: 0, y: 0, w, h }.even_aligned()));
+                    self.set_toast("crop reset", false);
                 }
             }
             Action::GrabFrame => self.grab_frame(),
@@ -728,7 +728,9 @@ impl App {
                 self.theme = self.theme.next();
                 let pal = self.palette();
                 self.config.theme = self.theme.as_str().to_string();
-                self.config.save_theme(self.theme.as_str());
+                if let Err(error) = self.config.save_theme(self.theme.as_str()) {
+                    self.set_toast(error.to_string(), true);
+                }
                 self.effects.add_effect(tachyonfx::fx::sweep_in(
                     tachyonfx::Motion::LeftToRight,
                     30,
@@ -827,7 +829,7 @@ impl App {
                 self.dirty = true;
             }
             Action::EditChar(c) => {
-                if c.is_ascii_digit() || c == '.' || c == '-' {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | ':' | ' ') {
                     self.edit_buf.push(c);
                     self.dirty = true;
                 }
@@ -855,41 +857,61 @@ impl App {
     pub fn tick(&mut self) {
         let now = Instant::now();
 
+        while let Ok(message) = self.background_rx.try_recv() {
+            let is_error = message.starts_with("frame grab failed:")
+                || message.starts_with("frame grab failed (");
+            self.set_toast(message, is_error);
+        }
+
         if self.playing {
             let last = self.last_play_tick.unwrap_or(now);
             let dt = now.duration_since(last).as_secs_f64();
             self.last_play_tick = Some(now);
             if dt > 0.0 {
-                let mut next = self.playhead + dt;
+                let next = self.playhead + dt;
                 if next >= self.settings.end.0 {
-                    next = self.settings.start.0;
-                    self.restart_audio_at(next);
-                    if !self.meta.is_audio_only()
-                        && let Some(picker) = self.picker.clone()
-                    {
-                        self.playback_stream = Some(crate::media::preview::PlaybackStream::spawn(
-                            self.input_path.clone(),
-                            next,
-                            self.meta.width,
-                            self.meta.height,
-                            self.last_preview_px_w,
-                            picker,
-                        ));
-                    }
+                    self.playhead = self.settings.start.0;
+                    self.last_playback_reseek = Some(now);
+                    self.pending_playback_reseek_at = None;
+                    self.restart_playback_at_playhead();
+                } else {
+                    self.playhead = next.clamp(0.0, self.meta.duration_sec);
                 }
-                self.playhead = next.clamp(0.0, self.meta.duration_sec);
             }
         }
 
-        if let Some(stream) = &self.playback_stream {
+        if self.playing
+            && let Some(at) = self.pending_playback_reseek_at
+            && now >= at
+        {
+            self.pending_playback_reseek_at = None;
+            self.last_playback_reseek = Some(now);
+            self.restart_playback_at_playhead();
+        }
+
+        let latest_frame = self.playback_stream.as_ref().and_then(|stream| {
             let mut latest = None;
-            while let Ok(proto) = stream.rx.try_recv() {
-                latest = Some(proto);
+            while let Ok(frame) = stream.rx.try_recv() {
+                latest = Some(frame);
             }
-            if let Some(proto) = latest {
-                self.image_state = Some(proto);
-                self.dirty = true;
-            }
+            latest
+        });
+        if let Some(raw) = latest_frame
+            && let Some(picker) = self.picker.as_ref()
+        {
+            let img = if let Some(crop) = self.settings.crop {
+                apply_crop_overlay(
+                    &raw,
+                    crop,
+                    self.meta.width,
+                    self.meta.height,
+                    self.palette().preview_accent_rgb,
+                )
+            } else {
+                raw
+            };
+            self.image_state = Some(picker.new_resize_protocol(img));
+            self.dirty = true;
         }
 
         if let Some(t) = &self.toast
@@ -912,8 +934,8 @@ impl App {
             self.dirty = true;
         }
 
-        if let Some(rx) = &self.kf_rx
-            && let Ok(list) = rx.try_recv()
+        if let Some(scan) = &self.kf_rx
+            && let Ok(list) = scan.rx.try_recv()
         {
             self.keyframes = list;
             self.keyframes_ready = true;
@@ -921,8 +943,8 @@ impl App {
             self.dirty = true;
         }
 
-        if let Some(rx) = &self.waveform_rx
-            && let Ok(peaks) = rx.try_recv()
+        if let Some(scan) = &self.waveform_rx
+            && let Ok(peaks) = scan.rx.try_recv()
         {
             self.waveform = peaks;
             self.waveform_rx = None;
@@ -945,7 +967,7 @@ impl App {
                 }
             }
         }
-        if got_preview {
+        if got_preview && !self.playing {
             self.refresh_overlay_from_cache();
             self.dirty = true;
         }
@@ -1016,23 +1038,13 @@ impl App {
     }
 
     pub fn start_playback(&mut self) {
+        let now = Instant::now();
         self.playing = true;
-        self.last_play_tick = Some(Instant::now());
-        if !self.meta.is_audio_only()
-            && let Some(picker) = self.picker.clone()
-        {
-            self.playback_stream = Some(crate::media::preview::PlaybackStream::spawn(
-                self.input_path.clone(),
-                self.playhead,
-                self.meta.width,
-                self.meta.height,
-                self.last_preview_px_w,
-                picker,
-            ));
-        }
-        if self.meta.has_audio() && !self.settings.mute {
-            self.restart_audio_at(self.playhead);
-        }
+        self.last_play_tick = Some(now);
+        self.pending_preview_at = None;
+        self.last_playback_reseek = Some(now);
+        self.pending_playback_reseek_at = None;
+        self.restart_playback_at_playhead();
         self.dirty = true;
     }
 
@@ -1040,9 +1052,45 @@ impl App {
         self.playing = false;
         self.last_play_tick = None;
         self.playback_stream = None;
+        self.pending_playback_reseek_at = None;
+        self.last_playback_reseek = None;
+        self.pending_preview_at = None;
         self.stop_audio();
         self.request_preview_now();
         self.dirty = true;
+    }
+
+    fn can_play_video(&self) -> bool {
+        !self.meta.is_audio_only() && self.picker.is_some()
+    }
+
+    fn restart_playback_at_playhead(&mut self) {
+        self.restart_audio_at(self.playhead);
+        if self.can_play_video() {
+            self.playback_stream = Some(crate::media::preview::PlaybackStream::spawn(
+                self.input_path.clone(),
+                self.playhead,
+                self.meta.width,
+                self.meta.height,
+                self.last_preview_px_w,
+            ));
+        } else {
+            self.playback_stream = None;
+        }
+    }
+
+    fn request_playback_reseek(&mut self, now: Instant) {
+        const MIN_RESEEK: Duration = Duration::from_millis(120);
+        let earliest = self.last_playback_reseek.map(|last| last + MIN_RESEEK);
+        if let Some(at) = earliest
+            && now < at
+        {
+            self.pending_playback_reseek_at = Some(at);
+            return;
+        }
+        self.last_playback_reseek = Some(now);
+        self.pending_playback_reseek_at = None;
+        self.restart_playback_at_playhead();
     }
 
     fn restart_audio_at(&mut self, time_sec: f64) {
@@ -1052,7 +1100,15 @@ impl App {
         }
         let ss = crate::timecode::format_ffmpeg(time_sec);
         let child = std::process::Command::new("ffplay")
-            .args(["-nodisp", "-autoexit", "-loglevel", "quiet", "-ss", &ss])
+            .args([
+                "-nodisp",
+                "-autoexit",
+                "-loglevel",
+                "quiet",
+                "-nostdin",
+                "-ss",
+                &ss,
+            ])
             .arg(&self.input_path)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -1090,18 +1146,39 @@ impl App {
         }
     }
 
+    /// records the preview width chosen by the pane layout. the paused worker
+    /// and playback stream both quantize to this same even width.
+    pub fn set_preview_px_width(&mut self, px_w: u32) {
+        let px_w = px_w.clamp(MIN_PREVIEW_PX_W, MAX_PREVIEW_PX_W) & !1;
+        if px_w == self.last_preview_px_w {
+            return;
+        }
+        self.last_preview_px_w = px_w;
+        if !self.playing {
+            self.pending_preview_at =
+                Some(Instant::now() + Duration::from_millis(self.config.scrub_debounce_ms));
+        }
+        self.dirty = true;
+    }
+
     pub fn set_playhead(&mut self, t: f64) {
         let clamped = t.clamp(0.0, self.meta.duration_sec);
         if (clamped - self.playhead).abs() > 0.0001 {
             self.playhead = clamped;
-            self.pending_preview_at =
-                Some(Instant::now() + Duration::from_millis(self.config.scrub_debounce_ms));
+            let now = Instant::now();
+            if self.playing {
+                self.pending_preview_at = None;
+                self.request_playback_reseek(now);
+            } else {
+                self.pending_preview_at =
+                    Some(now + Duration::from_millis(self.config.scrub_debounce_ms));
+            }
             self.dirty = true;
         }
     }
 
     pub fn request_preview_now(&mut self) {
-        if self.meta.is_audio_only() {
+        if self.meta.is_audio_only() || self.playing {
             return;
         }
         let key = FrameKey::new(self.playhead, self.last_preview_px_w);
@@ -1116,7 +1193,7 @@ impl App {
     }
 
     fn refresh_overlay_from_cache(&mut self) {
-        if self.meta.is_audio_only() {
+        if self.meta.is_audio_only() || self.playing {
             return;
         }
         let Some(picker) = self.picker.as_ref() else {
@@ -1135,16 +1212,34 @@ impl App {
         self.image_state = Some(picker.new_resize_protocol(img));
     }
 
+    fn toggle_crop(&mut self) {
+        if self.meta.is_audio_only() {
+            self.set_toast("no video stream to crop", true);
+            return;
+        }
+        if self.settings.crop.is_some() {
+            self.aspect = AspectRatio::Free;
+            self.edit(|s| s.crop = None);
+            self.set_toast("crop off", false);
+        } else {
+            let (w, h) = (self.meta.width, self.meta.height);
+            self.aspect = AspectRatio::Free;
+            self.edit(|s| s.crop = Some(CropBox { x: 0, y: 0, w, h }.even_aligned()));
+            self.set_toast("crop on · r aspect · hjkl pan · HJKL resize", false);
+        }
+    }
+
     fn pan_crop(&mut self, dx: i32, dy: i32) {
         let Some(c) = self.settings.crop else {
             return;
         };
-        let step = ((self.meta.width.min(self.meta.height) as f64) * 0.01)
-            .round()
-            .max(2.0) as i32;
-        let nx = (c.x as i32 + dx * step).max(0) as u32;
-        let ny = (c.y as i32 + dy * step).max(0) as u32;
+        let step =
+            ((((self.meta.width.min(self.meta.height) as f64) * 0.01).round() as u32).max(2)) & !1;
         let (sw, sh) = (self.meta.width, self.meta.height);
+        let max_x = sw.saturating_sub(c.w);
+        let max_y = sh.saturating_sub(c.h);
+        let nx = (c.x as i64 + dx as i64 * step as i64).clamp(0, max_x as i64) as u32;
+        let ny = (c.y as i64 + dy as i64 * step as i64).clamp(0, max_y as i64) as u32;
         self.edit(|s| {
             s.crop = Some(
                 CropBox {
@@ -1162,19 +1257,12 @@ impl App {
         let Some(c) = self.settings.crop else {
             return;
         };
-        let step = ((self.meta.width.min(self.meta.height) as f64) * 0.02)
+        let step = (((self.meta.width.min(self.meta.height) as f64) * 0.02)
             .round()
-            .max(4.0) as i32;
-        let mut nw = (c.w as i32 + dw * step).max(2) as u32;
-        let mut nh = (c.h as i32 + dh * step).max(2) as u32;
-        if let Some(r) = self.aspect.ratio() {
-            if dw != 0 {
-                nh = ((nw as f64) / r).round().max(2.0) as u32;
-            } else {
-                nw = ((nh as f64) * r).round().max(2.0) as u32;
-            }
-        }
+            .max(4.0) as u32)
+            & !1;
         let (sw, sh) = (self.meta.width, self.meta.height);
+        let (nw, nh) = resized_crop_size(c, (sw, sh), self.aspect.ratio(), (dw, dh), step);
         self.edit(|s| {
             s.crop = Some(
                 CropBox {
@@ -1189,18 +1277,15 @@ impl App {
     }
 
     fn cycle_crop_aspect(&mut self) {
+        if self.meta.is_audio_only() {
+            self.set_toast("no video stream to crop", true);
+            return;
+        }
         self.aspect = self.aspect.next();
         let (sw, sh) = (self.meta.width, self.meta.height);
         if let Some(r) = self.aspect.ratio() {
-            let mut w = sw;
-            let mut h = ((w as f64) / r).round() as u32;
-            if h > sh {
-                h = sh;
-                w = ((h as f64) * r).round() as u32;
-            }
-            let x = (sw.saturating_sub(w)) / 2;
-            let y = (sh.saturating_sub(h)) / 2;
-            self.edit(|s| s.crop = Some(CropBox { x, y, w, h }.even_aligned()));
+            let crop = centered_aspect_crop(sw, sh, r);
+            self.edit(|s| s.crop = Some(crop));
         }
         self.set_toast(format!("aspect {}", self.aspect.label()), false);
     }
@@ -1231,17 +1316,43 @@ impl App {
         let input = self.input_path.clone();
         let ss = crate::timecode::format_ffmpeg(self.playhead);
         let crop = self.settings.crop;
+        let tx = self.status_tx.clone();
         std::thread::spawn(move || {
             let mut cmd = std::process::Command::new("ffmpeg");
-            cmd.args(["-hide_banner", "-v", "error", "-y", "-ss", &ss, "-i"])
-                .arg(&input);
+            cmd.args([
+                "-hide_banner",
+                "-v",
+                "error",
+                "-nostdin",
+                "-n",
+                "-ss",
+                &ss,
+                "-i",
+            ])
+            .arg(&input)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
             if let Some(c) = crop {
                 let c = c.even_aligned();
                 cmd.args(["-vf", &format!("crop={}:{}:{}:{}", c.w, c.h, c.x, c.y)]);
             }
-            let _ = cmd.args(["-frames:v", "1"]).arg(&out_path).status();
+            let result = cmd.args(["-frames:v", "1"]).arg(&out_path).output();
+            let message = match result {
+                Ok(output) if output.status.success() => format!("saved {}", out_path.display()),
+                Ok(output) => {
+                    let detail = String::from_utf8_lossy(&output.stderr);
+                    let detail = detail.lines().rev().find(|line| !line.trim().is_empty());
+                    match detail {
+                        Some(line) => format!("frame grab failed: {}", line.trim()),
+                        None => format!("frame grab failed (ffmpeg exit {})", output.status),
+                    }
+                }
+                Err(error) => format!("frame grab failed: {error}"),
+            };
+            let _ = tx.send(message);
         });
-        self.set_toast(format!("saved {out_name}"), false);
+        self.set_toast(format!("saving {out_name}"), false);
     }
 
     fn request_render(&mut self) {
@@ -1343,7 +1454,7 @@ impl App {
 
     pub fn settings_row_count(&self) -> usize {
         match self.settings_tab {
-            SettingsTab::Encode => 10,
+            SettingsTab::Encode => 8,
             SettingsTab::Audio => 5,
         }
     }
@@ -1359,16 +1470,33 @@ impl App {
 
     fn cycle_size_preset(&mut self) {
         if self.config.presets.is_empty() {
+            self.set_toast("no size presets configured", true);
             return;
         }
-        let next = match self.preset_idx {
-            None => Some(0),
+        let current = self.settings.target_mb.and_then(|target| {
+            self.config
+                .presets
+                .iter()
+                .position(|preset| (preset.mb - target).abs() < 0.05)
+        });
+        let next = match current {
             Some(i) if i + 1 < self.config.presets.len() => Some(i + 1),
             Some(_) => None,
+            None => Some(0),
         };
-        self.preset_idx = next;
-        let mb = next.map(|i| self.config.presets[i].mb);
-        self.edit(|s| s.target_mb = mb);
+        let chosen = next.and_then(|i| {
+            self.config
+                .presets
+                .get(i)
+                .map(|preset| (preset.label.clone(), preset.mb))
+        });
+        let next_mb = chosen.as_ref().map(|(_, mb)| *mb);
+        self.edit(|s| s.target_mb = next_mb);
+        if let Some((label, mb)) = chosen {
+            self.set_toast(format!("size preset {label} · {mb:.1}mb"), false);
+        } else {
+            self.set_toast("size preset off", false);
+        }
     }
 
     fn change_setting(&mut self, dir: i32, coarse: bool) {
@@ -1430,6 +1558,7 @@ impl App {
                     let next = FPS[(cur + dir).rem_euclid(FPS.len() as i32) as usize];
                     self.edit(|s| s.fps = next);
                 }
+                4 => self.toggle_crop(),
                 5 => {
                     let step = if coarse { 5.0 } else { 0.5 };
                     self.edit(|s| {
@@ -1449,7 +1578,7 @@ impl App {
                         s.crf = Some((base + dir * step).clamp(0, 51) as u8);
                     });
                 }
-                9 => {
+                7 => {
                     self.edit(|s| s.strip_metadata = !s.strip_metadata);
                 }
                 _ => {}
@@ -1482,23 +1611,39 @@ impl App {
         }
     }
 
-    fn apply_typed_value(&mut self, val: &str) {
+    fn apply_typed_value(&mut self, raw: &str) {
+        let val = raw.trim();
         if val.is_empty() {
             return;
         }
-        match self.settings_tab {
+        let lower = val.to_ascii_lowercase();
+        let applied = match self.settings_tab {
             SettingsTab::Encode => match self.settings_row {
-                5 => {
-                    if let Ok(mb) = val.parse::<f64>()
-                        && mb.is_finite()
-                        && (0.1..=1_000_000.0).contains(&mb)
-                    {
-                        self.edit(|s| s.target_mb = Some(mb));
+                0 => {
+                    if let Some(container) = Container::parse(&lower) {
+                        self.edit(|s| s.container = container);
+                        true
+                    } else {
+                        false
                     }
                 }
-                6 => {
-                    if let Ok(crf) = val.parse::<u8>() {
-                        self.edit(|s| s.crf = Some(crf.min(51)));
+                1 => {
+                    let normalized = lower.replace(' ', "_");
+                    if let Some(choice) =
+                        EncoderChoice::parse(&lower).or_else(|| EncoderChoice::parse(&normalized))
+                    {
+                        self.edit(|s| s.encoder = choice);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                2 => {
+                    if let Some(scale) = parse_scale_typed(&lower) {
+                        self.edit(|s| s.scale = scale);
+                        true
+                    } else {
+                        false
                     }
                 }
                 3 => {
@@ -1506,35 +1651,108 @@ impl App {
                         && (1..=240).contains(&fps)
                     {
                         self.edit(|s| s.fps = Some(fps));
+                        true
+                    } else {
+                        false
                     }
                 }
-                _ => {}
+                4 => {
+                    let (sw, sh) = (self.meta.width, self.meta.height);
+                    if let Some(crop) = parse_crop_typed(&lower, sw, sh) {
+                        self.edit(|s| s.crop = crop);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                5 => {
+                    if matches!(lower.as_str(), "off" | "none" | "auto") {
+                        self.edit(|s| s.target_mb = None);
+                        true
+                    } else if let Ok(mb) = val.parse::<f64>()
+                        && mb.is_finite()
+                        && (0.1..=1_000_000.0).contains(&mb)
+                    {
+                        self.edit(|s| s.target_mb = Some(mb));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                6 => {
+                    if let Ok(crf) = val.parse::<u8>()
+                        && crf <= 51
+                    {
+                        self.edit(|s| s.crf = Some(crf));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                7 => {
+                    if let Some(value) = parse_bool_typed(&lower) {
+                        self.edit(|s| s.strip_metadata = value);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
             },
             SettingsTab::Audio => match self.settings_row {
+                0 => {
+                    if let Some(value) = parse_bool_typed(&lower) {
+                        self.edit(|s| s.mute = value);
+                        true
+                    } else {
+                        false
+                    }
+                }
                 1 => {
                     if let Ok(kbps) = val.parse::<u32>()
                         && (1..=512).contains(&kbps)
                     {
                         self.edit(|s| s.audio_bitrate_kbps = kbps);
+                        true
+                    } else {
+                        false
                     }
                 }
                 2 => {
-                    if let Ok(db) = val.parse::<f32>() {
+                    if let Ok(db) = val.parse::<f32>()
+                        && db.is_finite()
+                    {
                         self.edit(|s| s.gain_db = db.clamp(-20.0, 20.0));
+                        true
+                    } else {
+                        false
                     }
                 }
                 3 => {
-                    if let Ok(sec) = val.parse::<f64>() {
+                    if let Ok(sec) = val.parse::<f64>()
+                        && sec.is_finite()
+                    {
                         self.edit(|s| s.fade_in = sec.clamp(0.0, 30.0));
+                        true
+                    } else {
+                        false
                     }
                 }
                 4 => {
-                    if let Ok(sec) = val.parse::<f64>() {
+                    if let Ok(sec) = val.parse::<f64>()
+                        && sec.is_finite()
+                    {
                         self.edit(|s| s.fade_out = sec.clamp(0.0, 30.0));
+                        true
+                    } else {
+                        false
                     }
                 }
-                _ => {}
+                _ => false,
             },
+        };
+        if !applied {
+            self.set_toast(format!("invalid value `{val}`"), true);
         }
     }
 }
@@ -1543,4 +1761,141 @@ impl Drop for App {
     fn drop(&mut self) {
         self.stop_audio();
     }
+}
+
+fn parse_bool_typed(value: &str) -> Option<bool> {
+    match value {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_scale_typed(value: &str) -> Option<Option<Scale>> {
+    match value {
+        "source" | "native" | "none" | "off" | "auto" => return Some(None),
+        _ => {}
+    }
+    if let Some(height) = value.strip_suffix('p') {
+        if let Ok(height) = height.parse::<u32>()
+            && (2..=16384).contains(&height)
+        {
+            return Some(Some(Scale::Height(height)));
+        }
+        return None;
+    }
+    if let Some(width) = value.strip_suffix('w') {
+        if let Ok(width) = width.parse::<u32>()
+            && (2..=16384).contains(&width)
+        {
+            return Some(Some(Scale::Width(width)));
+        }
+        return None;
+    }
+    if let Some((width, height)) = value.split_once('x') {
+        let (Ok(width), Ok(height)) = (width.parse::<u32>(), height.parse::<u32>()) else {
+            return None;
+        };
+        if (2..=16384).contains(&width) && (2..=16384).contains(&height) {
+            return Some(Some(Scale::Exact(width & !1, height & !1)));
+        }
+        return None;
+    }
+    if let Ok(height) = value.parse::<u32>()
+        && (2..=16384).contains(&height)
+    {
+        return Some(Some(Scale::Height(height)));
+    }
+    None
+}
+
+fn parse_crop_typed(value: &str, src_w: u32, src_h: u32) -> Option<Option<CropBox>> {
+    match value {
+        "off" | "none" | "no" => return Some(None),
+        "full" | "on" | "yes" => {
+            return Some(Some(
+                CropBox {
+                    x: 0,
+                    y: 0,
+                    w: src_w,
+                    h: src_h,
+                }
+                .even_aligned()
+                .clamped_to(src_w, src_h),
+            ));
+        }
+        _ => {}
+    }
+    let (dims, pos) = match value.split_once('+') {
+        Some((dims, pos)) => (dims, Some(pos)),
+        None => (value, None),
+    };
+    let (w, h) = dims.split_once('x')?;
+    let (w, h) = (w.parse::<u32>().ok()?, h.parse::<u32>().ok()?);
+    let (x, y) = if let Some(pos) = pos {
+        let (x, y) = pos.split_once('+')?;
+        (x.parse::<u32>().ok()?, y.parse::<u32>().ok()?)
+    } else {
+        (0, 0)
+    };
+    if w < 2 || h < 2 {
+        return None;
+    }
+    Some(Some(CropBox { x, y, w, h }.clamped_to(src_w, src_h)))
+}
+
+fn centered_aspect_crop(src_w: u32, src_h: u32, ratio: f64) -> CropBox {
+    let sw = src_w.max(2);
+    let sh = src_h.max(2);
+    let ratio = if ratio.is_finite() && ratio > 0.0 {
+        ratio
+    } else {
+        sw as f64 / sh as f64
+    };
+    let mut w = sw;
+    let mut h = ((w as f64) / ratio).round().max(2.0) as u32;
+    if h > sh {
+        h = sh;
+        w = ((h as f64) * ratio).round().max(2.0) as u32;
+    }
+    let w = (w & !1).clamp(2, sw);
+    let h = (h & !1).clamp(2, sh);
+    let x = (sw.saturating_sub(w)) / 2;
+    let y = (sh.saturating_sub(h)) / 2;
+    CropBox { x, y, w, h }.clamped_to(sw, sh).even_aligned()
+}
+
+fn resized_crop_size(
+    crop: CropBox,
+    source: (u32, u32),
+    ratio: Option<f64>,
+    delta: (i32, i32),
+    step: u32,
+) -> (u32, u32) {
+    let (src_w, src_h) = source;
+    let (dw, dh) = delta;
+    let (cur_w, cur_h) = (crop.w, crop.h);
+    let max_w = src_w.max(2);
+    let max_h = src_h.max(2);
+    let step = step.max(2);
+    let adjust = |current: u32, delta: i32| -> u32 {
+        (current as i64 + delta as i64 * step as i64).clamp(2, u32::MAX as i64) as u32
+    };
+    let mut w = adjust(cur_w, dw);
+    let mut h = adjust(cur_h, dh);
+    if let Some(ratio) = ratio.filter(|ratio| ratio.is_finite() && *ratio > 0.0) {
+        if dw != 0 || dh == 0 {
+            h = ((w as f64) / ratio).round().max(2.0) as u32;
+        } else {
+            w = ((h as f64) * ratio).round().max(2.0) as u32;
+        }
+        if w > max_w || h > max_h {
+            let scale = (max_w as f64 / w as f64).min(max_h as f64 / h as f64);
+            w = ((w as f64) * scale).round().max(2.0) as u32;
+            h = ((h as f64) * scale).round().max(2.0) as u32;
+        }
+    }
+    let w = (w & !1).clamp(2, max_w & !1).max(2);
+    let h = (h & !1).clamp(2, max_h & !1).max(2);
+    (w, h)
 }

@@ -1,14 +1,20 @@
 <div align="center">
-  <img src="assets/lazyframe-wordmark.svg" alt="lazyframe" width="420">
-  <br><br>
-  <img src="assets/demo.png" alt="lazyframe terminal interface" width="900">
-  <br><br>
-  <a href="https://github.com/programmersd21/lazyframe/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/programmersd21/lazyframe/ci.yml?style=for-the-badge&amp;label=CI&amp;labelColor=000000&amp;color=000000" alt="CI"></a>
-  <a href="https://github.com/programmersd21/lazyframe/releases/latest"><img src="https://img.shields.io/github/v/release/programmersd21/lazyframe?style=for-the-badge&amp;label=release&amp;labelColor=000000&amp;color=000000" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/programmersd21/lazyframe?style=for-the-badge&amp;label=license&amp;labelColor=000000&amp;color=000000" alt="MIT license"></a>
+  <p><img src="assets/lazyframe-wordmark.png" alt="lazyframe" width="440"></p>
+  <p><img src="assets/demo.png" alt="lazyframe terminal interface" width="900"></p>
+  <p>
+    <a href="https://github.com/programmersd21/lazyframe/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/programmersd21/lazyframe/ci.yml?style=for-the-badge&amp;label=ci&amp;labelColor=000&amp;color=555&amp;logo=githubactions&amp;logoColor=fff" alt="CI status"></a>
+    <a href="https://github.com/programmersd21/lazyframe/releases/latest"><img src="https://img.shields.io/github/v/release/programmersd21/lazyframe?style=for-the-badge&amp;label=release&amp;labelColor=000&amp;color=555&amp;logo=github&amp;logoColor=fff" alt="Latest release"></a>
+    <a href="https://github.com/programmersd21/lazyframe"><img src="https://img.shields.io/github/stars/programmersd21/lazyframe?style=for-the-badge&amp;label=stars&amp;labelColor=000&amp;color=555&amp;logo=github&amp;logoColor=fff" alt="GitHub stars"></a>
+    <a href="https://github.com/programmersd21/lazyframe/releases"><img src="https://img.shields.io/github/downloads/programmersd21/lazyframe/total?style=for-the-badge&amp;label=downloads&amp;labelColor=000&amp;color=555&amp;logo=github&amp;logoColor=fff" alt="GitHub release downloads"></a>
+    <a href="https://github.com/programmersd21/lazyframe"><img src="https://img.shields.io/github/forks/programmersd21/lazyframe?style=for-the-badge&amp;label=forks&amp;labelColor=000&amp;color=555&amp;logo=github&amp;logoColor=fff" alt="GitHub forks"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/programmersd21/lazyframe?style=for-the-badge&amp;label=license&amp;labelColor=000&amp;color=555&amp;logo=github&amp;logoColor=fff" alt="MIT license"></a>
+    <a href="https://ratatui.rs/"><img src="https://img.shields.io/badge/Ratatui-555?logo=ratatui&amp;logoColor=fff&amp;style=for-the-badge&amp;labelColor=000" alt="Built with Ratatui"></a>
+    <a href="https://ffmpeg.org/"><img src="https://img.shields.io/badge/FFmpeg-555?logo=ffmpeg&amp;logoColor=fff&amp;style=for-the-badge&amp;labelColor=000" alt="Powered by FFmpeg"></a>
+    <img src="https://img.shields.io/badge/Rust-1.90%2B-000?logo=rust&amp;logoColor=fff&amp;style=for-the-badge&amp;labelColor=000&amp;color=555" alt="Rust 1.90 or newer">
+  </p>
 </div>
 
-**a terminal video editor for everyday ffmpeg tasks.** trim clips, crop and resize video, target a file size, export gifs, adjust audio, and inspect the exact ffmpeg command before rendering.
+<p align="center"><strong>a terminal video editor for everyday ffmpeg tasks.</strong><br>trim clips, crop and resize video, target a file size, export gifs, adjust audio, and inspect the exact ffmpeg command before rendering.</p>
 
 ## features
 
@@ -18,10 +24,11 @@
 - live preview, timeline scrubbing, waveform, and render progress.
 - command preview and copy, undo/redo, and configurable themes.
 - local processing through ffmpeg; no network access or telemetry.
+- render output is written to a temporary sibling file and installed only after ffmpeg succeeds. existing destinations are never silently replaced.
 
 ## requirements
 
-- ffmpeg 4.4 or newer, with both `ffmpeg` and `ffprobe` on `PATH`.
+- ffmpeg 4.4 or newer, with both `ffmpeg` and `ffprobe` on `PATH`. hardware encoder availability depends on the local ffmpeg build and device drivers; successful capability detection does not guarantee a particular device will encode successfully.
 - rust 1.90 or newer when building from source.
 - a terminal that supports unicode. kitty graphics, sixel, and iterm2 image protocols improve preview detail but are optional. other terminals use a half-block preview. you can force it with `ui.image_protocol = "halfblock"` in your config.
 - mouse input uses the standard xterm mouse-reporting protocol supported by terminals such as kitty, alacritty, and foot. when running inside tmux, enable mouse reporting with `set -g mouse on`; keyboard shortcuts remain available without mouse support.
@@ -30,13 +37,13 @@ you do **not** need a kitty terminal to use lazyframe. windows terminal can use 
 
 ## install
 
-download the archive for your operating system and cpu from [github releases](https://github.com/programmersd21/lazyframe/releases), or install from source with cargo:
+install with cargo to download and build lazyframe from crates.io, so you can install it without manually downloading a release archive:
 
 ```sh
-cargo install --git https://github.com/programmersd21/lazyframe
+cargo install lazyframe
 ```
 
-prebuilt archives contain the binary, this readme, and the mit license. ffmpeg is a separate dependency and is not bundled.
+prebuilt binaries are also available from [github releases](https://github.com/programmersd21/lazyframe/releases). choose the archive for your operating system and cpu if you prefer not to build with cargo. release archives contain the binary, this readme, and the mit license. ffmpeg is a separate dependency and is not bundled.
 
 ## quick start
 
@@ -52,6 +59,35 @@ common tasks:
 2. **trim without re-encoding:** seek to the in-point and press `i`; seek to the out-point and press `o`; review the stream-copy indicator and press `Enter`.
 3. **export a gif:** focus settings, select the gif container, adjust frame rate or scale if needed, then render.
 4. **crop:** focus preview, press `c` to enable cropping, and use `r` to cycle aspect ratios. use `h/j/k/l` to move the crop and `H/J/K/L` to resize it.
+
+## the workspace
+
+### preview
+
+view the current frame, inspect media details, and adjust the crop area.
+
+![preview pane](assets/preview-pane.png)
+
+### settings
+
+choose output format, video and audio options, and rendering settings.
+
+![settings pane](assets/settings-pane.png)
+
+### timeline
+
+scrub through the media, inspect its waveform, and set trim points.
+
+![timeline pane](assets/timeline-pane.png)
+
+## tips and tricks
+
+- press `?` in the app to see the complete, context-aware keyboard reference.
+- use `1`, `2`, and `3` to jump straight to preview, settings, and timeline; `Tab` also cycles focus.
+- for precise trimming, seek to each boundary and press `i` for the in-point and `o` for the out-point. use `I` and `O` to reset them.
+- enable keyframe snapping with `s` in the timeline when you want to land on nearby keyframes.
+- press `y` to copy the generated FFmpeg command, or use `--print-cmd` to inspect it without opening the editor.
+- if detailed terminal image graphics are unavailable, set `ui.image_protocol = "halfblock"` in the config for a compatible preview.
 
 ## command-line options
 

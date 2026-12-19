@@ -21,6 +21,13 @@ pub enum AppError {
         source: std::io::Error,
     },
 
+    /// config file could not be saved without risking existing user settings.
+    #[error("could not save config {path}: {source}")]
+    ConfigWrite {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+
     /// plan resolution hit an unrecoverable conflict or invalid bitrate target.
     #[error("{0}")]
     Plan(#[from] PlanError),

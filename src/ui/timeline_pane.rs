@@ -13,6 +13,39 @@ use crate::media::waveform::{amp_to_block, resample_peaks};
 use crate::timecode::{format_precise, format_short};
 use crate::ui::gradient::sample_gradient;
 
+/// maps a terminal column in the timeline pane to a 0..=1 position on the
+/// waveform/ruler axis. shared with mouse scrubbing so clicks and the drawn
+/// playhead use the exact same geometry.
+pub fn timeline_fraction(area: Rect, col: u16) -> Option<f64> {
+    let inner_w = area.width.checked_sub(4)?;
+    let inner_h = area.height.checked_sub(2)?;
+    if inner_h < 3 || inner_w < 4 {
+        return None;
+    }
+    let span = inner_w.saturating_sub(2).saturating_sub(1);
+    if span == 0 {
+        return None;
+    }
+    let start = area.x.saturating_add(3);
+    Some((col.saturating_sub(start) as f64 / span as f64).clamp(0.0, 1.0))
+}
+
+/// maps a timestamp onto the timeline axis, clamped to the media duration.
+pub fn time_to_col(time_sec: f64, duration_sec: f64, span: usize) -> usize {
+    let duration = if duration_sec.is_finite() {
+        duration_sec.max(0.001)
+    } else {
+        0.001
+    };
+    let time = if time_sec.is_finite() {
+        time_sec.clamp(0.0, duration)
+    } else {
+        0.0
+    };
+    let span = span.max(1);
+    ((time / duration) * span as f64).round() as usize
+}
+
 /// renders pane 3 (`3 timeline`).
 pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let pal = app.palette();
@@ -46,10 +79,11 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
     }
 
     let w = inner.width.saturating_sub(2) as usize;
+    let span = w.saturating_sub(1);
     let dur = app.meta.duration_sec.max(0.001);
-    let in_col = ((app.settings.start.0 / dur) * (w.saturating_sub(1)) as f64).round() as usize;
-    let out_col = ((app.settings.end.0 / dur) * (w.saturating_sub(1)) as f64).round() as usize;
-    let ph_col = ((app.playhead / dur) * (w.saturating_sub(1)) as f64).round() as usize;
+    let in_col = time_to_col(app.settings.start.0, dur, span);
+    let out_col = time_to_col(app.settings.end.0, dur, span);
+    let ph_col = time_to_col(app.playhead, dur, span);
 
     // row 1: audio waveform dimmed outside [in, out], restrained primary accent inside.
     let peaks = resample_peaks(&app.waveform, w);
@@ -82,7 +116,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
     // row 2: crisp box-drawing ruler with ┼ keyframes, ┣/┫ trim edges, and ┃ playhead.
     let mut kf_cols = vec![false; w];
     for &k in &app.keyframes {
-        let col = ((k / dur) * (w.saturating_sub(1)) as f64).round() as usize;
+        let col = time_to_col(k, dur, span);
         if col < w {
             kf_cols[col] = true;
         }

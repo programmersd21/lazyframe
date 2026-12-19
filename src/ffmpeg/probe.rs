@@ -97,7 +97,7 @@ pub fn probe_file(path: &Path) -> Result<MediaMeta, AppError> {
         )));
     }
 
-    let out = Command::new("ffprobe")
+    let child = Command::new("ffprobe")
         .args([
             "-v",
             "error",
@@ -107,8 +107,14 @@ pub fn probe_file(path: &Path) -> Result<MediaMeta, AppError> {
             "-show_streams",
         ])
         .arg(path)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| AppError::Probe(format!("failed to run ffprobe: {e}")))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| AppError::Probe(format!("failed to read ffprobe output: {e}")))?;
 
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);

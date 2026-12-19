@@ -9,7 +9,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::thread::JoinHandle;
+use std::time::Instant;
 
 use crate::ffmpeg::args::FfmpegCommand;
 
@@ -130,6 +131,7 @@ pub struct RenderJob {
     passlog_dir: Option<PathBuf>,
     finished: Arc<AtomicBool>,
     child_slot: Arc<Mutex<Option<Child>>>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl RenderJob {
@@ -153,7 +155,7 @@ impl RenderJob {
         let passlog_bg = passlog_dir.clone();
 
         // dedicated render thread so the ui stays responsive at 60fps during multi-minute encodes.
-        thread::spawn(move || {
+        let worker = thread::spawn(move || {
             let started = Instant::now();
             let passes = commands.len() as u8;
             let mut done_weight = 0.0;
@@ -175,6 +177,7 @@ impl RenderJob {
                 };
 
                 let mut child = match Command::new(program)
+                    .args(["-nostdin"])
                     .args(args)
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
@@ -226,6 +229,12 @@ impl RenderJob {
                     });
                     finished_bg.store(true, Ordering::SeqCst);
                     return;
+                }
+                if cancel_bg.load(Ordering::SeqCst)
+                    && let Ok(mut slot) = child_bg.lock()
+                    && let Some(child) = slot.as_mut()
+                {
+                    let _ = child.kill();
                 }
 
                 if let Some(out_pipe) = stdout {
@@ -325,7 +334,6 @@ impl RenderJob {
                 return;
             }
             if let Err(e) = std::fs::remove_file(&temp_bg) {
-                cleanup_paths(&temp_bg, passlog_bg.as_deref());
                 let _ = tx.send(RenderEvent::Failed {
                     reason: format!("failed to finalize output: {e}"),
                     stderr_tail: vec![e.to_string()],
@@ -354,6 +362,7 @@ impl RenderJob {
             passlog_dir,
             finished,
             child_slot,
+            worker: Some(worker),
         }
     }
 
@@ -372,15 +381,16 @@ impl Drop for RenderJob {
     fn drop(&mut self) {
         if !self.finished.load(Ordering::SeqCst) {
             self.cancel();
-            // give the child a moment to release file handles before cleaning up temp paths.
+            // Reap the process before removing files it may still be writing.
             if let Ok(mut slot) = self.child_slot.lock()
                 && let Some(mut child) = slot.take()
             {
                 let _ = child.wait();
             }
             cleanup_paths(&self.temp_output, self.passlog_dir.as_deref());
-            // brief yield if the worker thread was still between kill and cleanup.
-            thread::sleep(Duration::from_millis(5));
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }

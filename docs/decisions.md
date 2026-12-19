@@ -9,5 +9,7 @@ this is a short record of implementation choices that affect future changes.
 - **shared crossterm version:** crossterm is imported through ratatui's re-export to keep the terminal backend version aligned.
 - **playback stream:** playback decodes a continuous raw-video stream in the background instead of spawning ffmpeg once per frame.
 - **linux clipboard fallback:** platform clipboard support is attempted through `arboard`; command-line clipboard utilities may be used where available.
+- **configuration persistence:** theme changes use a same-directory temporary file and atomic rename. invalid existing TOML is left untouched and surfaced to the user.
+- **worker shutdown:** preview, playback, keyframe, waveform, and render workers are owned by handles that stop or kill active children and join on shutdown; ffmpeg workers receive explicit non-interactive stdin settings.
 
 revisit these decisions when dependencies or platform support change, and keep this page aligned with the actual implementation.

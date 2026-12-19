@@ -73,6 +73,7 @@ fn build_single(
     argv.push("ffmpeg".into());
     // hide the build banner so stderr stays readable in the tail viewer.
     argv.push("-hide_banner".into());
+    argv.push("-nostdin".into());
     // overwrite our temp sibling path without prompting on stdin (which is null).
     argv.push("-y".into());
 
@@ -98,7 +99,7 @@ fn build_single(
     }
 
     argv.push("-i".into());
-    argv.push(spec.input.to_string_lossy().into_owned());
+    argv.push(spec.input.as_os_str().to_string_lossy().into_owned());
 
     // -t bounds the output duration relative to the seek point.
     argv.push("-t".into());

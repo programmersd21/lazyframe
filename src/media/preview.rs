@@ -5,13 +5,46 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use image::DynamicImage;
 
 use crate::media::cache::FrameKey;
 use crate::timecode::format_ffmpeg;
+
+/// smallest decoded preview width sent to ffmpeg.
+pub const MIN_PREVIEW_PX_W: u32 = 240;
+/// largest decoded preview width sent to ffmpeg.
+pub const MAX_PREVIEW_PX_W: u32 = 960;
+/// upper bound for the decoded preview height so pathological aspect ratios
+/// cannot request a multi-gigabyte frame buffer.
+pub const MAX_PREVIEW_PX_H: u32 = 2160;
+
+/// quantizes a fitted preview cell width to the even pixel width shared by the
+/// paused decoder and the playback stream.
+pub fn preview_pixel_width(cells_w: u16, font_w: u16) -> u32 {
+    let raw = (cells_w as u32).saturating_mul(font_w.max(1) as u32);
+    (raw.clamp(MIN_PREVIEW_PX_W, MAX_PREVIEW_PX_W)) & !1
+}
+
+/// frame dimensions used by every preview path so paused and playing frames
+/// have identical geometry and cannot shift the terminal image placement.
+pub fn preview_frame_dimensions(px_w: u32, src_w: u32, src_h: u32) -> (u32, u32) {
+    let requested_w = px_w.clamp(MIN_PREVIEW_PX_W, MAX_PREVIEW_PX_W) & !1;
+    if src_w == 0 || src_h == 0 {
+        let h = ((requested_w * 9 / 16) & !1).max(2);
+        return (requested_w.max(2), h);
+    }
+    let raw_h = ((requested_w as f64 * src_h as f64) / src_w as f64).round() as u32;
+    if raw_h > MAX_PREVIEW_PX_H {
+        let h = MAX_PREVIEW_PX_H & !1;
+        let w = (((h as f64 * src_w as f64) / src_h as f64).round() as u32 & !1).max(2);
+        (w, h)
+    } else {
+        (requested_w.max(2), (raw_h & !1).max(2))
+    }
+}
 
 /// request sent from the ui to the preview worker.
 #[derive(Debug, Clone)]
@@ -39,11 +72,12 @@ pub struct PreviewWorker {
     shared: Arc<SharedSlot>,
     pub rx: mpsc::Receiver<PreviewResult>,
     next_gen: u64,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl PreviewWorker {
     /// spawns the preview decoder thread for `path`.
-    pub fn spawn(path: PathBuf) -> Self {
+    pub fn spawn(path: PathBuf, src_w: u32, src_h: u32) -> Self {
         let shared = Arc::new(SharedSlot {
             pending: Mutex::new(None),
             cv: Condvar::new(),
@@ -52,7 +86,7 @@ impl PreviewWorker {
         let (tx, rx) = mpsc::channel();
         let shared_bg = Arc::clone(&shared);
 
-        thread::spawn(move || {
+        let worker = thread::spawn(move || {
             loop {
                 let req = {
                     let Ok(mut guard) = shared_bg.pending.lock() else {
@@ -74,7 +108,9 @@ impl PreviewWorker {
                     continue;
                 };
 
-                if let Some(image) = decode_frame(&path, req.time_sec, req.px_w, &shared_bg) {
+                if let Some(image) =
+                    decode_frame(&path, req.time_sec, req.px_w, src_w, src_h, &shared_bg)
+                {
                     let key = FrameKey::new(req.time_sec, req.px_w);
                     let _ = tx.send(PreviewResult {
                         generation: req.generation,
@@ -89,12 +125,13 @@ impl PreviewWorker {
             shared,
             rx,
             next_gen: 1,
+            worker: Some(worker),
         }
     }
 
     /// submits a request, overwriting any older pending request.
     pub fn request(&mut self, time_sec: f64, px_w: u32) -> u64 {
-        let clamped_w = px_w.clamp(64, 960);
+        let clamped_w = px_w.clamp(MIN_PREVIEW_PX_W, MAX_PREVIEW_PX_W) & !1;
         let req_gen = self.next_gen;
         self.next_gen = self.next_gen.saturating_add(1);
         if let Ok(mut slot) = self.shared.pending.lock() {
@@ -119,7 +156,13 @@ impl Drop for PreviewWorker {
         if let Ok(mut s) = self.shared.shutdown.lock() {
             *s = true;
         }
+        if let Ok(mut pending) = self.shared.pending.lock() {
+            *pending = None;
+        }
         self.shared.cv.notify_all();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -127,13 +170,16 @@ fn decode_frame(
     path: &PathBuf,
     time_sec: f64,
     px_w: u32,
+    src_w: u32,
+    src_h: u32,
     shared: &SharedSlot,
 ) -> Option<DynamicImage> {
     let ss = format_ffmpeg(time_sec);
-    let vf = format!("scale={px_w}:-2");
+    let (frame_w, frame_h) = preview_frame_dimensions(px_w, src_w, src_h);
+    let vf = format!("scale={frame_w}:{frame_h}");
     // -ss before -i keeps scrubbing responsive without decoding from frame 0.
     let mut child = Command::new("ffmpeg")
-        .args(["-hide_banner", "-v", "error", "-ss", &ss, "-i"])
+        .args(["-hide_banner", "-v", "error", "-nostdin", "-ss", &ss, "-i"])
         .arg(path)
         .args([
             "-frames:v",
@@ -153,10 +199,11 @@ fn decode_frame(
         .ok()?;
 
     let mut stdout = child.stdout.take()?;
-    let mut bytes = Vec::with_capacity(64 * 1024);
+    let (frame_tx, frame_rx) = mpsc::sync_channel(1);
     let reader_handle = thread::spawn(move || {
+        let mut bytes = Vec::with_capacity(64 * 1024);
         let _ = stdout.read_to_end(&mut bytes);
-        bytes
+        let _ = frame_tx.send(bytes);
     });
 
     // abort the in-flight decode immediately if a newer scrub request arrived.
@@ -171,7 +218,8 @@ fn decode_frame(
         }
         match child.try_wait() {
             Ok(Some(status)) => {
-                let data = reader_handle.join().ok()?;
+                let _ = reader_handle.join();
+                let data = frame_rx.try_recv().ok()?;
                 if !status.success() || data.is_empty() {
                     return None;
                 }
@@ -188,43 +236,44 @@ fn decode_frame(
     }
 }
 
-/// continuous rawvideo playback stream that pre-builds `StatefulProtocol` on a background thread.
+/// continuous rawvideo playback stream that decodes resized frames on a background thread.
 pub struct PlaybackStream {
-    pub rx: mpsc::Receiver<ratatui_image::protocol::StatefulProtocol>,
+    pub rx: mpsc::Receiver<DynamicImage>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
+    worker: Option<JoinHandle<()>>,
+    spawn_gate: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl PlaybackStream {
     /// spawns `ffmpeg -re -ss <start> -i <path> -vf scale=w:h,fps=15 -f rawvideo -pix_fmt rgb24 pipe:1`.
-    pub fn spawn(
-        path: PathBuf,
-        start_sec: f64,
-        src_w: u32,
-        src_h: u32,
-        px_w: u32,
-        picker: ratatui_image::picker::Picker,
-    ) -> Self {
-        let (tx, rx) = mpsc::channel();
+    pub fn spawn(path: PathBuf, start_sec: f64, src_w: u32, src_h: u32, px_w: u32) -> Self {
+        let (tx, rx) = mpsc::sync_channel(1);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
 
-        let w = px_w.clamp(320, 800) & !1;
-        let h = if src_w > 0 && src_h > 0 {
-            (((w as f64 * src_h as f64) / src_w as f64).round() as u32 & !1).max(2)
-        } else {
-            (w * 9 / 16) & !1
-        };
+        let (w, h) = preview_frame_dimensions(px_w, src_w, src_h);
         let frame_bytes = (w as usize) * (h as usize) * 3;
 
         let stop_bg = Arc::clone(&stop);
         let child_bg = Arc::clone(&child_slot);
+        let spawn_gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let spawn_gate_bg = Arc::clone(&spawn_gate);
         let ss = format_ffmpeg(start_sec);
         let vf = format!("scale={w}:{h},fps=15");
 
-        thread::spawn(move || {
+        let worker = thread::spawn(move || {
             let Ok(mut child) = Command::new("ffmpeg")
-                .args(["-hide_banner", "-v", "error", "-re", "-ss", &ss, "-i"])
+                .args([
+                    "-hide_banner",
+                    "-v",
+                    "error",
+                    "-nostdin",
+                    "-re",
+                    "-ss",
+                    &ss,
+                    "-i",
+                ])
                 .arg(&path)
                 .args(["-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
                 .stdin(Stdio::null())
@@ -232,17 +281,29 @@ impl PlaybackStream {
                 .stderr(Stdio::null())
                 .spawn()
             else {
+                if let Ok(mut ready) = spawn_gate_bg.0.lock() {
+                    *ready = true;
+                    spawn_gate_bg.1.notify_one();
+                }
                 return;
             };
 
             let Some(mut stdout) = child.stdout.take() else {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Ok(mut ready) = spawn_gate_bg.0.lock() {
+                    *ready = true;
+                    spawn_gate_bg.1.notify_one();
+                }
                 return;
             };
 
             if let Ok(mut slot) = child_bg.lock() {
                 *slot = Some(child);
+            }
+            if let Ok(mut ready) = spawn_gate_bg.0.lock() {
+                *ready = true;
+                spawn_gate_bg.1.notify_one();
             }
 
             let mut buf = vec![0u8; frame_bytes];
@@ -251,8 +312,11 @@ impl PlaybackStream {
                     break;
                 }
                 if let Some(rgb) = image::RgbImage::from_raw(w, h, buf.clone()) {
-                    let proto = picker.new_resize_protocol(DynamicImage::ImageRgb8(rgb));
-                    if tx.send(proto).is_err() {
+                    let frame = DynamicImage::ImageRgb8(rgb);
+                    if tx
+                        .try_send(frame)
+                        .is_err_and(|error| matches!(error, mpsc::TrySendError::Disconnected(_)))
+                    {
                         break;
                     }
                 }
@@ -270,6 +334,8 @@ impl PlaybackStream {
             rx,
             stop,
             child: child_slot,
+            worker: Some(worker),
+            spawn_gate,
         }
     }
 }
@@ -277,11 +343,22 @@ impl PlaybackStream {
 impl Drop for PlaybackStream {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut ready) = self.spawn_gate.0.lock() {
+            while !*ready {
+                ready = match self.spawn_gate.1.wait(ready) {
+                    Ok(ready) => ready,
+                    Err(_) => break,
+                };
+            }
+        }
         if let Ok(mut slot) = self.child.lock()
             && let Some(mut c) = slot.take()
         {
             let _ = c.kill();
             let _ = c.wait();
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }

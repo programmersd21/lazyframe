@@ -92,11 +92,13 @@ fn build_encode_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
         .crop
         .map(|c| format!("{}x{}+{}+{}", c.w, c.h, c.x, c.y))
         .unwrap_or_else(|| "off".into());
-    let target_val = app
-        .settings
-        .target_mb
-        .map(|m| format!("{m:.1}mb"))
-        .unwrap_or_else(|| "off".into());
+    let target_val = match app.settings.target_mb {
+        Some(mb) => match app.active_preset_label() {
+            Some(label) => format!("{mb:.1}mb ({label})"),
+            None => format!("{mb:.1}mb"),
+        },
+        None => "off".into(),
+    };
     let crf_val = app
         .settings
         .crf
@@ -130,7 +132,7 @@ fn build_encode_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
         ("encoder", app.settings.encoder.label().into(), false),
         ("resolution", res_val, false),
         ("fps", fps_val, false),
-        ("crop", crop_val, true),
+        ("crop", crop_val, false),
         ("target", target_val, false),
         ("quality", crf_val, false),
     ];
@@ -179,7 +181,7 @@ fn build_encode_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
         ));
     }
 
-    let strip_sel = focused && app.settings_row == 9;
+    let strip_sel = focused && app.settings_row == 7;
     out.push(format_row(
         "strip meta",
         if app.settings.strip_metadata {

@@ -2,10 +2,14 @@
 // silently passing so a typo like `ui.themee` never leaves the user wondering why colors ignored it.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Deserialize;
 
+use crate::error::AppError;
 use crate::ffmpeg::plan::{Container, EncoderChoice, Settings, TimestampSec};
+
+static CONFIG_TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
 
 /// one target-size preset shown on the `d` cycle.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -119,14 +123,31 @@ impl Config {
     }
 
     /// persists the selected theme to `~/.config/lazyframe/config.toml` (creating it if needed).
-    pub fn save_theme(&self, theme: &str) {
+    pub fn save_theme(&self, theme: &str) -> Result<(), AppError> {
         let Some(path) = Self::default_path() else {
-            return;
+            return Ok(());
         };
+        self.save_theme_to_path(theme, &path)
+    }
+
+    fn save_theme_to_path(&self, theme: &str, path: &Path) -> Result<(), AppError> {
+        let path_buf = path.to_path_buf();
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent).map_err(|source| AppError::ConfigWrite {
+                path: path_buf.clone(),
+                source,
+            })?;
         }
-        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let existing = match std::fs::read_to_string(path) {
+            Ok(existing) => existing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(source) => {
+                return Err(AppError::ConfigRead {
+                    path: path_buf,
+                    source,
+                });
+            }
+        };
         let updated = if existing.is_empty() {
             format!("[ui]\ntheme = \"{theme}\"\n")
         } else if let Ok(mut tbl) = toml::from_str::<toml::Table>(&existing) {
@@ -136,11 +157,41 @@ impl Config {
             if let Some(ui_tbl) = ui.as_table_mut() {
                 ui_tbl.insert("theme".into(), toml::Value::String(theme.to_string()));
             }
-            toml::to_string_pretty(&tbl).unwrap_or(existing)
+            toml::to_string_pretty(&tbl).map_err(|error| AppError::ConfigWrite {
+                path: path_buf.clone(),
+                source: std::io::Error::other(error),
+            })?
+        } else if !existing.trim().is_empty() {
+            return Err(AppError::ConfigWrite {
+                path: path_buf,
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "refusing to replace an invalid config file",
+                ),
+            });
         } else {
-            existing
+            format!("[ui]\ntheme = \"{theme}\"\n")
         };
-        let _ = std::fs::write(&path, updated);
+        let nonce = CONFIG_TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+        let temp_path = path.with_extension(format!("toml.{}.{}.tmp", std::process::id(), nonce));
+        let result = (|| {
+            use std::io::Write;
+            let mut temp = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp_path)?;
+            temp.write_all(updated.as_bytes())?;
+            temp.sync_all()?;
+            std::fs::rename(&temp_path, path)?;
+            Ok::<(), std::io::Error>(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+        }
+        result.map_err(|source| AppError::ConfigWrite {
+            path: path_buf,
+            source,
+        })
     }
 
     /// builds initial `Settings` from config defaults and the probed file duration.
@@ -372,5 +423,60 @@ fn merge_size(cfg: &mut Config, val: toml::Value, warnings: &mut Vec<String>) {
             },
             other => warnings.push(format!("config: unknown key size.{other}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_ID: AtomicU64 = AtomicU64::new(0);
+
+    fn config_path() -> (std::path::PathBuf, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "lazyframe-config-test-{}-{}",
+            std::process::id(),
+            TEST_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = root.join("lazyframe").join("config.toml");
+        if let Some(parent) = path.parent() {
+            assert!(fs::create_dir_all(parent).is_ok());
+        }
+        (root, path)
+    }
+
+    #[test]
+    fn theme_save_refuses_to_replace_invalid_toml() {
+        let (root, path) = config_path();
+        assert!(fs::write(&path, "[ui\ntheme = 'broken'\n").is_ok());
+        let result = Config::default().save_theme_to_path("vesper", &path);
+        assert!(result.is_err());
+        assert_eq!(
+            fs::read_to_string(&path).ok().as_deref(),
+            Some("[ui\ntheme = 'broken'\n")
+        );
+        assert!(fs::remove_dir_all(root).is_ok());
+    }
+
+    #[test]
+    fn theme_save_updates_existing_file_atomically() {
+        let (root, path) = config_path();
+        assert!(fs::write(&path, "[defaults]\ncontainer = 'mkv'\n").is_ok());
+        let result = Config::default().save_theme_to_path("vesper", &path);
+        assert!(result.is_ok());
+        let saved = fs::read_to_string(&path).ok();
+        assert!(
+            saved
+                .as_deref()
+                .is_some_and(|s| s.contains("container = \"mkv\""))
+        );
+        assert!(
+            saved
+                .as_deref()
+                .is_some_and(|s| s.contains("theme = \"vesper\""))
+        );
+        assert!(fs::remove_dir_all(root).is_ok());
     }
 }

@@ -9,6 +9,7 @@ use ratatui_image::{Resize, StatefulImage};
 
 use crate::action::Focus;
 use crate::app::App;
+use crate::media::preview::preview_pixel_width;
 use crate::timecode::format_precise;
 
 /// renders pane 1 (`1 preview`).
@@ -119,21 +120,14 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             Rect::new(inner.x, mid_y, inner.width, 1),
         );
     } else if app.picker.is_some() {
-        let desired_px_w = ((fit_rect.width as u32) * (fw as u32)).clamp(240, 960);
-        if desired_px_w.abs_diff(app.last_preview_px_w) > 32 {
-            app.last_preview_px_w = desired_px_w;
-            app.pending_preview_at = Some(std::time::Instant::now());
-        }
+        let desired_px_w = preview_pixel_width(fit_rect.width, fw);
+        app.set_preview_px_width(desired_px_w);
         if let Some(state) = app.image_state.as_mut() {
-            let rendered_rect = state.size_for(Resize::Fit(None), max_area.into());
-            let centered_rect = Rect::new(
-                max_area.x + max_area.width.saturating_sub(rendered_rect.width) / 2,
-                max_area.y + max_area.height.saturating_sub(rendered_rect.height) / 2,
-                rendered_rect.width,
-                rendered_rect.height,
-            );
-            let img = StatefulImage::default().resize(Resize::Fit(None));
-            frame.render_stateful_widget(img, centered_rect, state);
+            // Render into the one fitted rect on every frame. Using the protocol's
+            // own size here made the image jump when paused and playback frames
+            // had even-pixel rounding differences.
+            let img = StatefulImage::default().resize(Resize::Scale(None));
+            frame.render_stateful_widget(img, fit_rect, state);
         } else if app.preview_worker.is_some() {
             let mid_y = max_area.y + max_area.height / 2;
             frame.render_widget(

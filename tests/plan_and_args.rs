@@ -190,6 +190,42 @@ fn strip_metadata_adds_map_metadata_flags() {
 }
 
 #[test]
+fn command_paths_remain_single_arguments_with_unicode_and_spaces() {
+    let mut s = base_settings();
+    s.encoder = EncoderChoice::Specific(Encoder::X264);
+    s.scale = Some(Scale::Width(640));
+    let caps = Capabilities::default();
+    let plan = resolve_plan(&s, &sample_meta(), &caps).expect("plan");
+    let input = Path::new("/tmp/მნიშვნელოვანი clip (final).mp4");
+    let output = Path::new("/tmp/გამოტანა clip.mp4");
+    let spec = RenderSpec {
+        input,
+        output,
+        start_sec: s.start.0,
+        duration_sec: s.duration_sec(),
+        source_pix_fmt: Some("yuv420p"),
+        passlog_prefix: None,
+        caps: &caps,
+    };
+    let commands = build_commands(&plan, &spec);
+    let argv = &commands[0].argv;
+    assert!(argv.contains(&input.to_string_lossy().into_owned()));
+    assert!(argv.contains(&output.to_string_lossy().into_owned()));
+    assert!(argv.contains(&"-nostdin".to_string()));
+}
+
+#[test]
+fn invalid_non_finite_settings_are_rejected() {
+    let mut settings = base_settings();
+    settings.target_mb = Some(f64::INFINITY);
+    assert!(resolve_plan(&settings, &sample_meta(), &Capabilities::default()).is_err());
+
+    settings.target_mb = None;
+    settings.headroom = f64::NAN;
+    assert!(resolve_plan(&settings, &sample_meta(), &Capabilities::default()).is_err());
+}
+
+#[test]
 fn vaapi_adds_device_and_hwupload() {
     let mut s = base_settings();
     s.encoder = EncoderChoice::Specific(Encoder::H264Vaapi);

@@ -402,6 +402,19 @@ pub fn resolve_plan(
     meta: &MediaMeta,
     _caps: &Capabilities,
 ) -> Result<EncodePlan, PlanError> {
+    if !settings.start.0.is_finite()
+        || !settings.end.0.is_finite()
+        || settings.end.0 <= settings.start.0
+        || !settings.duration_sec().is_finite()
+        || !settings.headroom.is_finite()
+        || !settings.gain_db.is_finite()
+        || !settings.fade_in.is_finite()
+        || !settings.fade_out.is_finite()
+        || settings.target_mb.is_some_and(|value| !value.is_finite())
+    {
+        return Err(PlanError::InvalidDuration);
+    }
+
     let mut note: Option<String> = None;
     let mut capped_to_source = false;
 
