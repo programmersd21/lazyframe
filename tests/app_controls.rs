@@ -201,3 +201,13 @@ fn active_size_preset_is_visible_in_the_settings_pane() {
     }
     assert!(text.contains("9.5mb (discord)"), "{text}");
 }
+
+#[test]
+fn set_preview_px_width_caps_at_max_even_width() {
+    let mut app = fake_app();
+    app.set_preview_px_width(5000);
+    assert_eq!(app.last_preview_px_w, MAX_PREVIEW_PX_W);
+    assert_eq!(app.last_preview_px_w % 2, 0);
+
+    assert_eq!(preview_pixel_width(200, 10), MAX_PREVIEW_PX_W);
+}

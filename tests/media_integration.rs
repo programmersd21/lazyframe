@@ -4,7 +4,14 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use lazyframe::config::Config;
 use lazyframe::ffmpeg::args::FfmpegCommand;
+use lazyframe::ffmpeg::args::{RenderSpec, build_commands};
+use lazyframe::ffmpeg::hwaccel::Capabilities;
+use lazyframe::ffmpeg::plan::{
+    Container, Encoder, EncoderChoice, RateControl, Scale, Settings, VideoPlan, resolve_plan,
+};
+use lazyframe::ffmpeg::probe::{MediaMeta, probe_file};
 use lazyframe::ffmpeg::runner::{RenderEvent, RenderJob};
 use lazyframe::media::keyframes::spawn_keyframe_scan;
 use lazyframe::media::waveform::{WAVEFORM_BUCKETS, spawn_waveform_scan};
@@ -76,7 +83,7 @@ fn probe(path: &Path) -> serde_json::Value {
             "-v",
             "error",
             "-show_entries",
-            "format=duration:stream=codec_type,codec_name,width,height",
+            "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames:stream_side_data=rotation",
             "-of",
             "json",
         ])
@@ -85,6 +92,79 @@ fn probe(path: &Path) -> serde_json::Value {
         .expect("run ffprobe");
     assert!(output.status.success());
     serde_json::from_slice(&output.stdout).expect("parse ffprobe json")
+}
+
+fn generate_video(path: &Path, size: &str) {
+    let generated = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("testsrc2=size={size}:rate=24:duration=1"),
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(path)
+        .status()
+        .expect("generate video fixture");
+    assert!(generated.success());
+}
+
+fn render_settings(
+    input: &Path,
+    output: &Path,
+    settings: &Settings,
+    meta: &MediaMeta,
+    dir: &TestDir,
+) -> (RenderEvent, usize) {
+    let caps = Capabilities::default();
+    let plan = resolve_plan(settings, meta, &caps).expect("resolve integration render plan");
+    let extension = output
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("mp4");
+    let temp_output = dir.path(&format!("temporary.{extension}"));
+    let is_two_pass = matches!(
+        &plan.video,
+        VideoPlan::Encode {
+            rate: RateControl::TwoPass(_),
+            ..
+        }
+    );
+    let passlog_dir = is_two_pass.then(|| dir.path("passlog"));
+    if let Some(path) = &passlog_dir {
+        fs::create_dir_all(path).expect("create two-pass log directory");
+    }
+    let passlog_prefix = passlog_dir.as_ref().map(|path| path.join("lf2pass"));
+    let spec = RenderSpec {
+        input,
+        output: &temp_output,
+        start_sec: settings.start.0,
+        duration_sec: settings.duration_sec(),
+        source_pix_fmt: meta.pix_fmt.as_deref(),
+        passlog_prefix,
+        caps: &caps,
+    };
+    let commands = build_commands(&plan, &spec);
+    let command_count = commands.len();
+    let job = RenderJob::spawn(
+        commands,
+        temp_output,
+        output.to_path_buf(),
+        passlog_dir,
+        settings.duration_sec(),
+    );
+    (wait_for_event(&job), command_count)
+}
+
+fn settings_for(meta: &MediaMeta) -> Settings {
+    Config::default().initial_settings(meta.duration_sec)
 }
 
 #[test]
@@ -331,4 +411,229 @@ fn media_scans_return_keyframes_and_bounded_waveform_data() {
     assert!(!keyframes.is_empty());
     assert_eq!(waveform.len(), WAVEFORM_BUCKETS);
     assert!(waveform.iter().any(|peak| *peak > 0.0));
+}
+
+#[test]
+fn rotated_and_variable_frame_rate_stream_copy_preserves_media_metadata() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    let dir = TestDir::new();
+    let source = dir.path("source.mp4");
+    let rotated = dir.path("rotated.mp4");
+    generate_video(&source, "320x180");
+
+    let help = Command::new("ffmpeg")
+        .args(["-hide_banner", "-h", "full"])
+        .output()
+        .expect("inspect FFmpeg rotation options");
+    let help_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&help.stdout),
+        String::from_utf8_lossy(&help.stderr)
+    );
+    let mut rotate_command = Command::new("ffmpeg");
+    rotate_command.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    if help_text.contains("-display_rotation") {
+        rotate_command.args(["-display_rotation:v:0", "90", "-i"]);
+    } else {
+        rotate_command.arg("-i");
+    }
+    let rotate_command = rotate_command.arg(&source).args(["-c", "copy"]);
+    if !help_text.contains("-display_rotation") {
+        rotate_command.args(["-metadata:s:v:0", "rotate=90"]);
+    }
+    let rotated_status = rotate_command
+        .arg(&rotated)
+        .status()
+        .expect("write rotated fixture");
+    assert!(rotated_status.success(), "could not write rotated fixture");
+    let rotated_meta = probe_file(&rotated).expect("probe rotated input");
+    assert_eq!((rotated_meta.width, rotated_meta.height), (180, 320));
+    assert_eq!(rotated_meta.rotation.abs() % 180, 90);
+
+    let rotated_output = dir.path("rotated-copy.mp4");
+    let (event, commands) = render_settings(
+        &rotated,
+        &rotated_output,
+        &settings_for(&rotated_meta),
+        &rotated_meta,
+        &dir,
+    );
+    assert_eq!(commands, 1);
+    assert!(matches!(event, RenderEvent::Finished { .. }));
+    let output_meta = probe_file(&rotated_output).expect("probe rotated output");
+    assert_eq!((output_meta.width, output_meta.height), (180, 320));
+    assert_eq!(output_meta.rotation.abs() % 180, 90);
+
+    let vfr = dir.path("variable-rate.mp4");
+    let vfr_filter = "select='if(lt(t,0.5),1,not(mod(n,2)))'";
+    let mut vfr_command = Command::new("ffmpeg");
+    vfr_command.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x180:rate=24:duration=1",
+        "-vf",
+        vfr_filter,
+    ]);
+    if help_text.contains("-fps_mode") {
+        vfr_command.args(["-fps_mode", "vfr"]);
+    } else {
+        vfr_command.args(["-vsync", "vfr"]);
+    }
+    let generated = vfr_command
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .arg(&vfr)
+        .status()
+        .expect("generate variable frame-rate fixture");
+    assert!(generated.success());
+    let vfr_meta = probe_file(&vfr).expect("probe variable frame-rate input");
+    assert!(vfr_meta.vfr_or_unknown);
+    let vfr_output = dir.path("variable-rate-copy.mp4");
+    let (event, commands) =
+        render_settings(&vfr, &vfr_output, &settings_for(&vfr_meta), &vfr_meta, &dir);
+    assert_eq!(commands, 1);
+    assert!(matches!(event, RenderEvent::Finished { .. }));
+    let input_rates = probe(&vfr);
+    let output_rates = probe(&vfr_output);
+    assert_eq!(
+        input_rates["streams"][0]["nb_frames"],
+        output_rates["streams"][0]["nb_frames"]
+    );
+    assert_ne!(
+        output_rates["streams"][0]["avg_frame_rate"],
+        output_rates["streams"][0]["r_frame_rate"]
+    );
+}
+
+#[test]
+fn different_source_aspect_ratios_render_at_requested_height() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    let dir = TestDir::new();
+    for (name, size, expected) in [
+        ("landscape", "320x180", (284, 160)),
+        ("portrait", "180x320", (90, 160)),
+        ("square", "192x192", (160, 160)),
+    ] {
+        let input = dir.path(&format!("{name}.mp4"));
+        let output = dir.path(&format!("{name}-scaled.mp4"));
+        generate_video(&input, size);
+        let meta = probe_file(&input).expect("probe aspect-ratio fixture");
+        let mut settings = settings_for(&meta);
+        settings.scale = Some(Scale::Height(160));
+        let (event, _) = render_settings(&input, &output, &settings, &meta, &dir);
+        assert!(matches!(event, RenderEvent::Finished { .. }));
+        let rendered = probe(&output);
+        assert_eq!(
+            (
+                rendered["streams"][0]["width"].as_u64().unwrap_or_default() as u32,
+                rendered["streams"][0]["height"]
+                    .as_u64()
+                    .unwrap_or_default() as u32,
+            ),
+            expected
+        );
+    }
+}
+
+#[test]
+fn audio_only_conversion_and_gif_export_have_expected_streams() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    let dir = TestDir::new();
+    let audio_input = dir.path("audio-only.wav");
+    let generated_audio = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=1",
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(&audio_input)
+        .status()
+        .expect("generate audio-only fixture");
+    assert!(generated_audio.success());
+    let audio_meta = probe_file(&audio_input).expect("probe audio-only input");
+    assert!(audio_meta.is_audio_only());
+    let audio_output = dir.path("audio-only.mp3");
+    let mut audio_settings = settings_for(&audio_meta);
+    audio_settings.container = Container::Mp3;
+    let (event, _) = render_settings(
+        &audio_input,
+        &audio_output,
+        &audio_settings,
+        &audio_meta,
+        &dir,
+    );
+    assert!(matches!(event, RenderEvent::Finished { .. }));
+    let audio_streams = probe(&audio_output);
+    let streams = audio_streams["streams"].as_array().expect("audio streams");
+    assert_eq!(streams.len(), 1);
+    assert_eq!(streams[0]["codec_type"], "audio");
+    assert_eq!(streams[0]["codec_name"], "mp3");
+
+    let video_input = dir.path("gif-source.mp4");
+    generate_video(&video_input, "320x180");
+    let video_meta = probe_file(&video_input).expect("probe gif source");
+    let mut gif_settings = settings_for(&video_meta);
+    gif_settings.container = Container::Gif;
+    gif_settings.gif_width = 160;
+    gif_settings.gif_fps = 8;
+    let gif_output = dir.path("output.gif");
+    let (event, _) = render_settings(&video_input, &gif_output, &gif_settings, &video_meta, &dir);
+    assert!(
+        matches!(event, RenderEvent::Finished { .. }),
+        "gif render failed: {event:?}"
+    );
+    let gif_streams = probe(&gif_output);
+    let streams = gif_streams["streams"].as_array().expect("gif streams");
+    assert_eq!(streams.len(), 1);
+    assert_eq!(streams[0]["codec_name"], "gif");
+    assert_eq!(streams[0]["width"], 160);
+    assert_eq!(streams[0]["height"], 90);
+}
+
+#[test]
+fn two_pass_encoding_renders_a_valid_output() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    let dir = TestDir::new();
+    let input = dir.path("two-pass-source.mp4");
+    let output = dir.path("two-pass-output.mp4");
+    generate_video(&input, "320x180");
+    let meta = probe_file(&input).expect("probe two-pass source");
+    let mut settings = settings_for(&meta);
+    settings.encoder = EncoderChoice::Specific(Encoder::X264);
+    settings.target_mb = Some(2.0);
+    let (event, commands) = render_settings(&input, &output, &settings, &meta, &dir);
+    assert_eq!(commands, 2);
+    assert!(matches!(event, RenderEvent::Finished { .. }));
+    let rendered = probe(&output);
+    assert_eq!(rendered["streams"][0]["codec_type"], "video");
+    assert_eq!(rendered["streams"][0]["codec_name"], "h264");
+    let duration = rendered["format"]["duration"]
+        .as_str()
+        .expect("two-pass duration")
+        .parse::<f64>()
+        .expect("numeric two-pass duration");
+    assert!((0.8..=1.2).contains(&duration));
 }

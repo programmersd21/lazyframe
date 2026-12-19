@@ -26,7 +26,7 @@ crop coordinates and dimensions are aligned to even pixels for common 4:2:0 form
 
 ## gif export
 
-gif output uses an `fps` and `lanczos` scale chain, `palettegen=stats_mode=diff`, and `paletteuse=dither=bayer:bayer_scale=5`. target-size settings do not apply to gif output.
+gif output uses an `fps` and `lanczos` scale chain, `palettegen=stats_mode=diff`, and `paletteuse=dither=bayer:bayer_scale=5`. the palette result is explicitly mapped as the sole video stream. target-size settings do not apply to gif output.
 
 ## target-size estimates
 

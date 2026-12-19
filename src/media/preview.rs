@@ -17,6 +17,9 @@ use crate::timecode::format_ffmpeg;
 pub const MIN_PREVIEW_PX_W: u32 = 240;
 /// largest decoded preview width sent to ffmpeg.
 pub const MAX_PREVIEW_PX_W: u32 = 960;
+/// playback frames are sent through the terminal image protocol repeatedly;
+/// cap their width to keep Kitty and other image terminals responsive.
+const MAX_PLAYBACK_PX_W: u32 = 640;
 /// upper bound for the decoded preview height so pathological aspect ratios
 /// cannot request a multi-gigabyte frame buffer.
 pub const MAX_PREVIEW_PX_H: u32 = 2160;
@@ -252,7 +255,7 @@ impl PlaybackStream {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
 
-        let (w, h) = preview_frame_dimensions(px_w, src_w, src_h);
+        let (w, h) = preview_frame_dimensions(px_w.min(MAX_PLAYBACK_PX_W), src_w, src_h);
         let frame_bytes = (w as usize) * (h as usize) * 3;
 
         let stop_bg = Arc::clone(&stop);
@@ -260,7 +263,7 @@ impl PlaybackStream {
         let spawn_gate = Arc::new((Mutex::new(false), Condvar::new()));
         let spawn_gate_bg = Arc::clone(&spawn_gate);
         let ss = format_ffmpeg(start_sec);
-        let vf = format!("scale={w}:{h},fps=15");
+        let vf = playback_filter(w, h);
 
         let worker = thread::spawn(move || {
             let Ok(mut child) = Command::new("ffmpeg")
@@ -308,10 +311,17 @@ impl PlaybackStream {
 
             let mut buf = vec![0u8; frame_bytes];
             while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
-                if stdout.read_exact(&mut buf).is_err() {
+                let mut read = 0;
+                while read < frame_bytes && !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                    match stdout.read(&mut buf[read..]) {
+                        Ok(0) | Err(_) => break,
+                        Ok(count) => read += count,
+                    }
+                }
+                if read != frame_bytes {
                     break;
                 }
-                if let Some(rgb) = image::RgbImage::from_raw(w, h, buf.clone()) {
+                if let Some(rgb) = image::RgbImage::from_raw(w, h, std::mem::take(&mut buf)) {
                     let frame = DynamicImage::ImageRgb8(rgb);
                     if tx
                         .try_send(frame)
@@ -319,6 +329,7 @@ impl PlaybackStream {
                     {
                         break;
                     }
+                    buf = vec![0u8; frame_bytes];
                 }
             }
 
@@ -338,6 +349,10 @@ impl PlaybackStream {
             spawn_gate,
         }
     }
+}
+
+fn playback_filter(width: u32, height: u32) -> String {
+    format!("fps=8,scale={width}:{height}")
 }
 
 impl Drop for PlaybackStream {
@@ -360,5 +375,15 @@ impl Drop for PlaybackStream {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::playback_filter;
+
+    #[test]
+    fn playback_reduces_frame_rate_before_scaling() {
+        assert_eq!(playback_filter(640, 360), "fps=8,scale=640:360");
     }
 }

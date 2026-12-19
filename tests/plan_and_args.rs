@@ -127,6 +127,12 @@ fn gif_uses_palettegen_and_ignores_target_size() {
     let cmds = render_argv(&s, &sample_meta());
     assert_eq!(cmds.len(), 1);
     assert!(cmds[0].iter().any(|t| t.contains("palettegen")));
+    assert!(cmds[0].iter().any(|t| t == "[gif]"));
+    assert!(
+        cmds[0]
+            .iter()
+            .any(|t| t.contains("paletteuse") && t.ends_with("[gif]"))
+    );
     assert!(cmds[0].iter().any(|t| t.contains("crop=400:300:0:0")));
 }
 

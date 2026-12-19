@@ -691,10 +691,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
-name = "icy_sixel"
-version = "0.5.1"
+name = "icy_sixel_indexed"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bfb5a63225620b59df34a235d1fb56ff7b766909c3212a8ff927511a22b181d"
+checksum = "73a25b00b7018b4765d8a2faea8e1d47ed26fe67d5bc8cc2b2fed6d812edd3a4"
 dependencies = [
  "quantette",
  "thiserror 2.0.21",
@@ -816,7 +816,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "lazyframe"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arboard",
  "image",
@@ -1526,13 +1526,13 @@ dependencies = [
 
 [[package]]
 name = "ratatui-image"
-version = "13.0.0-rc.2"
+version = "13.0.0-rc.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1efa92a855ba53c6eec0bbe6d272cead3e03b13400b2c3bcd165c4e4b019f06f"
+checksum = "94891062b8e7bdd718a751d47d55175255ed0ab3a7c52561635037566bf09a66"
 dependencies = [
  "base64-simd",
  "flate2",
- "icy_sixel",
+ "icy_sixel_indexed",
  "image",
  "rand 0.10.5",
  "ratatui",

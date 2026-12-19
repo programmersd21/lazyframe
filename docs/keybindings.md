@@ -18,7 +18,7 @@ mouse support depends on the terminal or multiplexer forwarding xterm mouse repo
 | global | `u` / `Ctrl+R` | undo / redo |
 | global | `t` | change theme |
 | global | `p` | play or pause preview with audio |
-| global | `v` | show or hide the ffmpeg command bar |
+| global | `v` | open or close the full ffmpeg command inspector |
 | global | `?` | open or close help |
 | global | `q` / `Ctrl+C` | quit |
 | mouse | click / drag | focus panes, scrub the timeline, switch tabs, change settings, or copy the command |
@@ -38,4 +38,8 @@ mouse support depends on the terminal or multiplexer forwarding xterm mouse repo
 | settings | `n` | type an exact value when supported by the selected row |
 | settings | `d` / `m` | cycle target-size presets / toggle metadata stripping |
 | settings | `e` / `a` | select encode / audio tab |
+| command inspector | `y` | copy the complete command to the clipboard |
+| command inspector | `j` / `k`, arrows, mouse wheel | scroll the wrapped command |
+| command inspector | `PgUp` / `PgDn`, `Home` / `End` | page or jump through a long command |
+| command inspector | `Esc` / `q` / `v` | close the inspector |
 | help overlay | `j` / `k`, `PgUp` / `PgDn`, `g` / `G` | scroll long help (also mouse wheel) |

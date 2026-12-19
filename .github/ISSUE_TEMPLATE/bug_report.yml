@@ -8,8 +8,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: Lazyframe version
-      placeholder: 1.0.0
+      label: lazyframe version
+      placeholder: 1.2.0
     validations:
       required: true
   - type: input

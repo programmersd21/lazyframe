@@ -2,6 +2,25 @@
 
 notable user-facing changes are recorded here. versions follow the [Semantic Versioning](https://semver.org/) format.
 
+## [1.2.0] - 2026-12-19
+
+### changed
+
+- clarified which video settings apply during stream copy and improved settings-pane spacing.
+- added a scrollable command inspector opened with `v`, including clipboard copying with `y`.
+- separated application state, input, editing, playback, and render coordination into focused modules.
+
+### fixed
+
+- audio playback uses supported ffplay options and reports playback failures instead of silently exiting.
+- preview playback is capped at 8 fps and 640 pixels wide to keep Kitty and other image terminals responsive during playback.
+- gif renders map only the palette-filter output, avoiding a duplicate video stream rejected by the gif muxer.
+- media probing marks variable-frame-rate inputs by comparing average and nominal frame rates.
+
+### tests
+
+- added real FFmpeg integration fixtures for rotated video, variable frame rate, audio-only conversion, gif export, two-pass encoding, and landscape, portrait, and square inputs.
+
 ## [1.1.0] - 2026-12-19
 
 ### reliability
@@ -40,3 +59,4 @@ initial release.
 
 [1.0.0]: https://github.com/programmersd21/lazyframe/releases/tag/v1.0.0
 [1.1.0]: https://github.com/programmersd21/lazyframe/releases/tag/v1.1.0
+[1.2.0]: https://github.com/programmersd21/lazyframe/releases/tag/v1.2.0

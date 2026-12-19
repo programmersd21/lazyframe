@@ -110,23 +110,38 @@ pub fn render_cmd(frame: &mut Frame<'_>, area: Rect, app: &App) {
 
     let is_two_pass = app.commands.len() > 1;
     let right_tag = if is_two_pass { " 2-pass " } else { "" };
-    let max_w = (area.width as usize).saturating_sub(right_tag.len() + 1);
-
+    let prefix = Span::raw(" $ ").width();
+    let token_width = (area.width as usize).saturating_sub(prefix + Span::raw(right_tag).width());
+    let full_command_width = app
+        .commands
+        .last()
+        .map(|cmd| {
+            cmd.argv
+                .iter()
+                .enumerate()
+                .map(|(idx, token)| {
+                    let quoted = quote_arg(token);
+                    let piece = if idx == 0 {
+                        quoted
+                    } else {
+                        format!(" {quoted}")
+                    };
+                    Span::raw(piece).width()
+                })
+                .sum::<usize>()
+        })
+        .unwrap_or(0);
+    let truncated = full_command_width > token_width;
+    let mut remaining = token_width.saturating_sub(if truncated { 3 } else { 0 });
     let mut spans = vec![Span::styled(" $ ", Style::default().fg(pal.muted))];
-    let mut used = 3usize;
     if let Some(cmd) = app.commands.last() {
-        for (idx, tok) in cmd.argv.iter().enumerate() {
+        'tokens: for (idx, tok) in cmd.argv.iter().enumerate() {
             let quoted = quote_arg(tok);
             let piece = if idx == 0 {
                 quoted
             } else {
                 format!(" {quoted}")
             };
-            if used + piece.len() > max_w.saturating_sub(3) {
-                spans.push(Span::styled("...", Style::default().fg(pal.muted)));
-                used += 3;
-                break;
-            }
             let style = if app.flashed_tokens.contains(&idx) {
                 Style::default().fg(pal.flag_flash)
             } else if idx == 0 {
@@ -138,13 +153,25 @@ pub fn render_cmd(frame: &mut Frame<'_>, area: Rect, app: &App) {
             } else {
                 Style::default().fg(pal.fg)
             };
-            used += piece.len();
-            spans.push(Span::styled(piece, style));
+            for ch in piece.chars() {
+                let ch = ch.to_string();
+                let width = Span::raw(&ch).width();
+                if width > remaining {
+                    break 'tokens;
+                }
+                remaining -= width;
+                spans.push(Span::styled(ch, style));
+            }
         }
     }
 
+    let used: usize = spans.iter().map(Span::width).sum();
+    if truncated {
+        spans.push(Span::styled("...", Style::default().fg(pal.muted)));
+    }
     if !right_tag.is_empty() {
-        let pad = (area.width as usize).saturating_sub(used + right_tag.len());
+        let pad = (area.width as usize)
+            .saturating_sub(used + if truncated { 3 } else { 0 } + Span::raw(right_tag).width());
         spans.push(Span::raw(" ".repeat(pad)));
         spans.push(Span::styled(right_tag, Style::default().fg(pal.muted)));
     }
@@ -192,16 +219,16 @@ pub fn render_hint(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let text = match app.focus {
         Focus::Preview => {
             if app.settings.crop.is_some() {
-                " 1/2/3 pane · hjkl pan · HJKL resize · r aspect · c crop · v cmd · enter run · ? help"
+                " 1/2/3 pane · hjkl pan · HJKL resize · r aspect · c crop · v inspect · enter run · ? help"
             } else {
-                " 1/2/3 pane · h/l scrub · p play · i/o trim · c crop · v cmd · enter run · ? help"
+                " 1/2/3 pane · h/l scrub · p play · i/o trim · c crop · v inspect · enter run · ? help"
             }
         }
         Focus::Settings => {
-            " 1/2/3 pane · j/k row · h/l value · n type · d size · e/a tab · v cmd · enter run · ? help"
+            " 1/2/3 pane · j/k row · h/l value · n type · d size · e/a tab · v inspect · enter run · ? help"
         }
         Focus::Timeline => {
-            " 1/2/3 pane · h/l scrub · [/] kf · s snap · i/o trim · v cmd · enter run · ? help"
+            " 1/2/3 pane · h/l scrub · [/] kf · s snap · i/o trim · v inspect · enter run · ? help"
         }
     };
 

@@ -157,6 +157,86 @@ fn build_help_lines(
     lines
 }
 
+/// renders the complete render command in a wrapped, scrollable inspection sheet.
+pub fn render_command(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    if area.width < 16 || area.height < 6 {
+        return;
+    }
+    let pal = app.palette();
+    let width = area.width.saturating_sub(4).clamp(12, 112);
+    let height = area.height.saturating_sub(4).max(4).min(area.height);
+    let rect = Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, rect);
+    let title = Line::from(vec![
+        Span::styled(" ffmpeg command ", Style::default().fg(pal.fg)),
+        Span::styled(" y copy · esc/q/v close ", Style::default().fg(pal.muted)),
+    ]);
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(pal.muted))
+        .style(Style::default().bg(pal.overlay_bg))
+        .padding(ratatui::widgets::Padding::horizontal(1))
+        .title(title);
+    let inner = block.inner(rect);
+
+    let lines = wrap_command_text(&app.command_text(), inner.width);
+    let line_count = lines.len();
+    app.command_max_scroll = line_count.saturating_sub(inner.height as usize);
+    app.command_scroll = app.command_scroll.min(app.command_max_scroll);
+    let start = app.command_scroll;
+    let end = (start + inner.height as usize).min(line_count);
+    let visible = lines
+        .into_iter()
+        .skip(start)
+        .take(inner.height as usize)
+        .collect::<Vec<_>>();
+    if app.command_max_scroll > 0 {
+        let indicator = format!(" {}-{} / {} · j/k scroll ", start + 1, end, line_count);
+        block = block.title_bottom(
+            Line::from(Span::styled(indicator, Style::default().fg(pal.muted)))
+                .alignment(Alignment::Right),
+        );
+    }
+    frame.render_widget(block, rect);
+    frame.render_widget(
+        Paragraph::new(visible).style(Style::default().fg(pal.fg)),
+        inner,
+    );
+}
+
+fn wrap_command_text(text: &str, width: u16) -> Vec<Line<'static>> {
+    let width = usize::from(width.max(1));
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut current_width = 0;
+    for ch in text.chars() {
+        if ch == '\n' {
+            lines.push(Line::from(current));
+            current = String::new();
+            current_width = 0;
+            continue;
+        }
+        let symbol = ch.to_string();
+        let char_width = Span::raw(&symbol).width();
+        if current_width + char_width > width && !current.is_empty() {
+            lines.push(Line::from(std::mem::take(&mut current)));
+            current_width = 0;
+        }
+        current.push(ch);
+        current_width += char_width;
+    }
+    if !current.is_empty() || lines.is_empty() {
+        lines.push(Line::from(current));
+    }
+    lines
+}
+
 /// renders the stderr tail from the most recent failed render.
 pub fn render_stderr(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let Some(RenderOutcome::Failed { stderr_tail, .. }) = &app.render_outcome else {

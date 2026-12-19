@@ -54,7 +54,11 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .padding(ratatui::widgets::Padding::horizontal(2))
+        .padding(ratatui::widgets::Padding {
+            left: 2,
+            right: 3,
+            ..ratatui::widgets::Padding::default()
+        })
         .style(Style::default().bg(pal.bg))
         .border_style(Style::default().fg(border_color))
         .title(title);
@@ -126,6 +130,10 @@ fn build_encode_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
     } else {
         "unknown".into()
     };
+    let copy_active = app
+        .plan
+        .as_ref()
+        .is_ok_and(|plan| matches!(plan.video, VideoPlan::Copy));
 
     let editable: [(&str, String, bool); 7] = [
         ("container", app.settings.container.as_str().into(), false),
@@ -158,7 +166,7 @@ fn build_encode_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
         ));
     }
 
-    out.push(Line::raw(""));
+    push_divider(width, &pal, out);
     out.push(Line::from(Span::styled(
         "   video",
         Style::default().fg(pal.muted),
@@ -166,8 +174,11 @@ fn build_encode_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
     for (offset, (label, val, readonly)) in editable[2..].iter().enumerate() {
         let idx = offset + 2;
         let selected = focused && app.settings_row == idx;
+        let inactive = copy_active && (2..=6).contains(&idx);
         let display_val = if selected && app.editing {
             format!("{}_", app.edit_buf)
+        } else if inactive {
+            format!("{val} —")
         } else {
             val.clone()
         };
@@ -176,7 +187,7 @@ fn build_encode_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
             &display_val,
             width,
             selected,
-            *readonly,
+            *readonly || inactive,
             &pal,
         ));
     }
@@ -195,7 +206,7 @@ fn build_encode_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
         &pal,
     ));
 
-    out.push(Line::raw(""));
+    push_divider(width, &pal, out);
     out.push(Line::from(Span::styled(
         "   estimate",
         Style::default().fg(pal.muted),
@@ -203,6 +214,14 @@ fn build_encode_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
     out.push(format_row("pass", &pass_val, width, false, true, &pal));
     out.push(format_row("est size", &est_size, width, false, true, &pal));
     out.push(format_row("est bitrate", &est_br, width, false, true, &pal));
+}
+
+fn push_divider(width: usize, pal: &crate::theme::Palette, out: &mut Vec<Line<'static>>) {
+    let line = "─".repeat(width.saturating_sub(3));
+    out.push(Line::from(vec![
+        Span::raw("   "),
+        Span::styled(line, Style::default().fg(pal.border_idle)),
+    ]));
 }
 
 fn build_audio_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {

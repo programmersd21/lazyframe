@@ -58,6 +58,7 @@ pub enum Action {
     ToggleHelp,
     CloseOverlay,
     HelpScroll(i32),
+    CommandScroll(i32),
     Quit,
     ScrubFrames(i32),
     ScrubCoarse(i32),

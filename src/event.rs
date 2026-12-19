@@ -77,7 +77,7 @@ pub const KEYMAP_HELP: &[KeyHelp] = &[
     KeyHelp {
         scope: "global",
         key: "v",
-        desc: "toggle ffmpeg command bar",
+        desc: "inspect ffmpeg command",
     },
     KeyHelp {
         scope: "global",
@@ -183,6 +183,7 @@ pub fn map_key(
     crop_on: bool,
     editing: bool,
     help_open: bool,
+    command_open: bool,
     prompt_active: bool,
 ) -> Option<Action> {
     let key = normalize_shifted_ascii_letter(key);
@@ -200,6 +201,20 @@ pub fn map_key(
         return match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => Some(Action::ConfirmYes),
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => Some(Action::ConfirmNo),
+            _ => None,
+        };
+    }
+
+    if command_open {
+        return match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') => Some(Action::CopyCmd),
+            KeyCode::Char('v') | KeyCode::Esc | KeyCode::Char('q') => Some(Action::CloseOverlay),
+            KeyCode::Char('j') | KeyCode::Down => Some(Action::CommandScroll(1)),
+            KeyCode::Char('k') | KeyCode::Up => Some(Action::CommandScroll(-1)),
+            KeyCode::PageDown | KeyCode::Char(' ') => Some(Action::CommandScroll(16)),
+            KeyCode::PageUp => Some(Action::CommandScroll(-16)),
+            KeyCode::Home | KeyCode::Char('g') => Some(Action::CommandScroll(-100_000)),
+            KeyCode::End | KeyCode::Char('G') => Some(Action::CommandScroll(100_000)),
             _ => None,
         };
     }

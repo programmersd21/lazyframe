@@ -120,7 +120,7 @@ fn build_single(
         argv.push("0:a:0?".into());
     } else if matches!(plan.video, VideoPlan::Gif { .. }) {
         argv.push("-map".into());
-        argv.push("0:v:0".into());
+        argv.push("[gif]".into());
     } else {
         argv.push("-map".into());
         argv.push("0:v:0".into());
@@ -164,7 +164,7 @@ fn build_single(
             chain.push(format!("scale={w}:-1:flags=lanczos"));
             // split + palettegen/paletteuse gives clean gif colors instead of 256-color soup.
             let filter = format!(
-                "[0:v]{},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5",
+                "[0:v]{},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5[gif]",
                 chain.join(",")
             );
             argv.push("-filter_complex".into());

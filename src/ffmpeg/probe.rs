@@ -62,6 +62,7 @@ struct ProbeStream {
     width: Option<u32>,
     height: Option<u32>,
     avg_frame_rate: Option<String>,
+    r_frame_rate: Option<String>,
     pix_fmt: Option<String>,
     bit_rate: Option<String>,
     duration: Option<String>,
@@ -163,10 +164,18 @@ pub fn probe_file(path: &Path) -> Result<MediaMeta, AppError> {
         std::mem::swap(&mut width, &mut height);
     }
 
-    let (fps, vfr_or_unknown) = video
+    let (fps, unknown_frame_rate) = video
         .and_then(|v| v.avg_frame_rate.as_deref())
         .map(parse_rational_fps)
         .unwrap_or((30.0, true));
+    let vfr_or_unknown = unknown_frame_rate
+        || video
+            .and_then(|stream| stream.r_frame_rate.as_deref())
+            .and_then(|raw| {
+                let (rate, unknown) = parse_rational_fps(raw);
+                (!unknown).then_some(rate)
+            })
+            .is_some_and(|rate| (rate - fps).abs() > 0.01);
 
     let audio_bitrate_kbps = audio
         .and_then(|a| parse_u64_opt(a.bit_rate.as_deref()))

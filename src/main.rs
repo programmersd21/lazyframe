@@ -221,6 +221,7 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> std::io::
                         app.settings.crop.is_some(),
                         app.editing,
                         app.help_open || app.show_stderr,
+                        app.command_open,
                         app.prompt.is_some(),
                     ) {
                         app.handle_action(action);

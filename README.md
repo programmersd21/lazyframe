@@ -22,7 +22,7 @@
 - crop, scale, frame-rate, audio, and target-size controls.
 - gif export with palette generation for cleaner colors.
 - live preview, timeline scrubbing, waveform, and render progress.
-- command preview and copy, undo/redo, and configurable themes.
+- a single-line command preview and scrollable full-command inspector with clipboard copy, plus undo/redo and configurable themes.
 - local processing through ffmpeg; no network access or telemetry.
 - render output is written to a temporary sibling file and installed only after ffmpeg succeeds. existing destinations are never silently replaced.
 
@@ -86,7 +86,7 @@ scrub through the media, inspect its waveform, and set trim points.
 - use `1`, `2`, and `3` to jump straight to preview, settings, and timeline; `Tab` also cycles focus.
 - for precise trimming, seek to each boundary and press `i` for the in-point and `o` for the out-point. use `I` and `O` to reset them.
 - enable keyframe snapping with `s` in the timeline when you want to land on nearby keyframes.
-- press `y` to copy the generated FFmpeg command, or use `--print-cmd` to inspect it without opening the editor.
+- press `v` to inspect the complete wrapped FFmpeg command; press `y` there to copy it. `--print-cmd` prints the command without opening the editor.
 - if detailed terminal image graphics are unavailable, set `ui.image_protocol = "halfblock"` in the config for a compatible preview.
 
 ## command-line options
