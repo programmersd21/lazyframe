@@ -2,7 +2,7 @@
 
 notable user-facing changes are recorded here. versions follow the [Semantic Versioning](https://semver.org/) format.
 
-## [1.1.0] - unreleased
+## [1.1.0] - 2026-12-19
 
 ### reliability
 
