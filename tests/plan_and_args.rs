@@ -1,0 +1,199 @@
+use std::path::Path;
+
+use lazyframe::ffmpeg::args::{RenderSpec, build_commands};
+use lazyframe::ffmpeg::hwaccel::Capabilities;
+use lazyframe::ffmpeg::plan::{
+    AudioPlan, Container, CropBox, Encoder, EncoderChoice, Scale, Settings, TimestampSec,
+    VideoPlan, resolve_plan,
+};
+use lazyframe::ffmpeg::probe::MediaMeta;
+
+fn sample_meta() -> MediaMeta {
+    MediaMeta {
+        duration_sec: 60.0,
+        size_bytes: 50 * 1024 * 1024,
+        width: 1920,
+        height: 1080,
+        fps: 30.0,
+        vfr_or_unknown: false,
+        rotation: 0,
+        video_codec: Some("h264".into()),
+        pix_fmt: Some("yuv420p".into()),
+        video_bitrate_kbps: Some(6500),
+        audio_codec: Some("aac".into()),
+        sample_rate: Some(48000),
+        channels: Some(2),
+        audio_bitrate_kbps: Some(128),
+        format_name: "mov,mp4".into(),
+    }
+}
+
+fn base_settings() -> Settings {
+    Settings {
+        start: TimestampSec(10.0),
+        end: TimestampSec(20.0),
+        container: Container::Mp4,
+        encoder: EncoderChoice::Auto,
+        scale: None,
+        fps: None,
+        crop: None,
+        target_mb: None,
+        crf: None,
+        audio_bitrate_kbps: 128,
+        mute: false,
+        gain_db: 0.0,
+        fade_in: 0.0,
+        fade_out: 0.0,
+        strip_metadata: false,
+        keyframe_snap: true,
+        headroom: 0.03,
+        gif_fps: 15,
+        gif_width: 480,
+        allow_floor_bitrate: false,
+    }
+}
+
+fn render_argv(settings: &Settings, meta: &MediaMeta) -> Vec<Vec<String>> {
+    let caps = Capabilities::default();
+    let plan = resolve_plan(settings, meta, &caps).expect("plan");
+    let spec = RenderSpec {
+        input: Path::new("in.mp4"),
+        output: Path::new("out.mp4"),
+        start_sec: settings.start.0,
+        duration_sec: settings.duration_sec(),
+        source_pix_fmt: meta.pix_fmt.as_deref(),
+        passlog_prefix: Some("/tmp/lf-test".into()),
+        caps: &caps,
+    };
+    build_commands(&plan, &spec)
+        .into_iter()
+        .map(|c| c.argv)
+        .collect()
+}
+
+#[test]
+fn stream_copy_is_default_when_no_edits() {
+    let s = base_settings();
+    let m = sample_meta();
+    let plan = resolve_plan(&s, &m, &Capabilities::default()).expect("plan");
+    assert!(plan.is_stream_copy());
+    let cmds = render_argv(&s, &m);
+    assert_eq!(cmds.len(), 1);
+    assert!(cmds[0].windows(2).any(|w| w == ["-c:v", "copy"]));
+    assert!(cmds[0].windows(2).any(|w| w == ["-c:a", "copy"]));
+}
+
+#[test]
+fn mute_drops_audio_and_keeps_video_copy() {
+    let mut s = base_settings();
+    s.mute = true;
+    let plan = resolve_plan(&s, &sample_meta(), &Capabilities::default()).expect("plan");
+    assert_eq!(plan.video, VideoPlan::Copy);
+    assert_eq!(plan.audio, AudioPlan::None);
+    let cmds = render_argv(&s, &sample_meta());
+    assert!(cmds[0].contains(&"-an".to_string()));
+}
+
+#[test]
+fn gain_forces_audio_encode_while_keeping_video_copy() {
+    let mut s = base_settings();
+    s.gain_db = 3.0;
+    let plan = resolve_plan(&s, &sample_meta(), &Capabilities::default()).expect("plan");
+    assert_eq!(plan.video, VideoPlan::Copy);
+    assert!(matches!(plan.audio, AudioPlan::Encode { .. }));
+    let cmds = render_argv(&s, &sample_meta());
+    assert!(cmds[0].iter().any(|t| t.contains("volume=3.0dB")));
+}
+
+#[test]
+fn gif_uses_palettegen_and_ignores_target_size() {
+    let mut s = base_settings();
+    s.container = Container::Gif;
+    s.target_mb = Some(5.0);
+    s.crop = Some(CropBox {
+        x: 1,
+        y: 1,
+        w: 401,
+        h: 301,
+    });
+    let plan = resolve_plan(&s, &sample_meta(), &Capabilities::default()).expect("plan");
+    assert_eq!(plan.audio, AudioPlan::None);
+    assert!(
+        plan.note
+            .as_deref()
+            .unwrap_or("")
+            .contains("target size ignored")
+    );
+    let cmds = render_argv(&s, &sample_meta());
+    assert_eq!(cmds.len(), 1);
+    assert!(cmds[0].iter().any(|t| t.contains("palettegen")));
+    assert!(cmds[0].iter().any(|t| t.contains("crop=400:300:0:0")));
+}
+
+#[test]
+fn two_pass_x264_produces_two_commands() {
+    let mut s = base_settings();
+    s.target_mb = Some(9.5);
+    let cmds = render_argv(&s, &sample_meta());
+    assert_eq!(cmds.len(), 2);
+    assert!(cmds[0].windows(2).any(|w| w == ["-pass", "1"]));
+    assert!(cmds[0].contains(&"-an".to_string()));
+    assert!(cmds[1].windows(2).any(|w| w == ["-pass", "2"]));
+}
+
+#[test]
+fn x265_in_mp4_adds_hvc1_tag() {
+    let mut s = base_settings();
+    s.encoder = EncoderChoice::Specific(Encoder::X265);
+    let cmds = render_argv(&s, &sample_meta());
+    assert!(cmds[0].windows(2).any(|w| w == ["-tag:v", "hvc1"]));
+}
+
+#[test]
+fn webm_forces_vp9_and_opus() {
+    let mut s = base_settings();
+    s.container = Container::Webm;
+    s.encoder = EncoderChoice::Specific(Encoder::X264);
+    let plan = resolve_plan(&s, &sample_meta(), &Capabilities::default()).expect("plan");
+    assert!(matches!(
+        plan.video,
+        VideoPlan::Encode {
+            encoder: Encoder::Vp9,
+            ..
+        }
+    ));
+    let cmds = render_argv(&s, &sample_meta());
+    assert!(cmds[0].windows(2).any(|w| w == ["-c:v", "libvpx-vp9"]));
+    assert!(cmds[0].windows(2).any(|w| w == ["-c:a", "libopus"]));
+}
+
+#[test]
+fn audio_only_flac_drops_video_and_bitrate() {
+    let mut s = base_settings();
+    s.container = Container::Flac;
+    let plan = resolve_plan(&s, &sample_meta(), &Capabilities::default()).expect("plan");
+    assert_eq!(plan.video, VideoPlan::None);
+    let cmds = render_argv(&s, &sample_meta());
+    assert!(cmds[0].contains(&"-vn".to_string()));
+    assert!(cmds[0].windows(2).any(|w| w == ["-c:a", "flac"]));
+    assert!(!cmds[0].contains(&"-b:a".to_string()));
+}
+
+#[test]
+fn strip_metadata_adds_map_metadata_flags() {
+    let mut s = base_settings();
+    s.strip_metadata = true;
+    s.scale = Some(Scale::Height(720));
+    let cmds = render_argv(&s, &sample_meta());
+    assert!(cmds[0].windows(2).any(|w| w == ["-map_metadata", "-1"]));
+    assert!(cmds[0].windows(2).any(|w| w == ["-map_chapters", "-1"]));
+}
+
+#[test]
+fn vaapi_adds_device_and_hwupload() {
+    let mut s = base_settings();
+    s.encoder = EncoderChoice::Specific(Encoder::H264Vaapi);
+    let cmds = render_argv(&s, &sample_meta());
+    assert!(cmds[0].contains(&"-vaapi_device".to_string()));
+    assert!(cmds[0].iter().any(|t| t.contains("hwupload")));
+}

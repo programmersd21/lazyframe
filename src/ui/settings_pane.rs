@@ -1,0 +1,282 @@
+// settings pane: clean tabs in top border, right-aligned values, hairline rule before summary.
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+
+use crate::action::{Focus, SettingsTab};
+use crate::app::App;
+use crate::ffmpeg::plan::{RateControl, Scale, VideoPlan};
+
+/// renders pane 2 (`2 settings · encode · audio`).
+pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let pal = app.palette();
+    let focused = app.focus == Focus::Settings;
+    let border_color = if focused {
+        pal.settings_accent
+    } else {
+        pal.border_idle
+    };
+    let enc_style = if app.settings_tab == SettingsTab::Encode {
+        Style::default()
+            .fg(pal.bg)
+            .bg(pal.settings_accent)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(pal.muted)
+    };
+    let aud_style = if app.settings_tab == SettingsTab::Audio {
+        Style::default()
+            .fg(pal.bg)
+            .bg(pal.settings_accent)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(pal.muted)
+    };
+
+    let title = Line::from(vec![
+        Span::styled(
+            " 2 settings ",
+            Style::default().fg(if focused {
+                pal.settings_accent
+            } else {
+                pal.muted
+            }),
+        ),
+        Span::styled(" encode ", enc_style),
+        Span::raw(" "),
+        Span::styled(" audio ", aud_style),
+        Span::raw(" "),
+    ]);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .padding(ratatui::widgets::Padding::horizontal(2))
+        .style(Style::default().bg(pal.bg))
+        .border_style(Style::default().fg(border_color))
+        .title(title);
+
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(inner.height as usize);
+    let w = inner.width as usize;
+    match app.settings_tab {
+        SettingsTab::Encode => build_encode_rows(app, w, &mut lines),
+        SettingsTab::Audio => build_audio_rows(app, w, &mut lines),
+    }
+
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn build_encode_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
+    let pal = app.palette();
+    let focused = app.focus == Focus::Settings;
+
+    let res_val = match app.settings.scale {
+        None => "source".into(),
+        Some(Scale::Height(h)) => format!("{h}p"),
+        Some(Scale::Width(w)) => format!("{w}w"),
+        Some(Scale::Exact(w, h)) => format!("{w}x{h}"),
+    };
+    let fps_val = app
+        .settings
+        .fps
+        .map(|f| f.to_string())
+        .unwrap_or_else(|| "source".into());
+    let crop_val = app
+        .settings
+        .crop
+        .map(|c| format!("{}x{}+{}+{}", c.w, c.h, c.x, c.y))
+        .unwrap_or_else(|| "off".into());
+    let target_val = app
+        .settings
+        .target_mb
+        .map(|m| format!("{m:.1}mb"))
+        .unwrap_or_else(|| "off".into());
+    let crf_val = app
+        .settings
+        .crf
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "auto".into());
+    let (pass_val, est_br): (String, String) = match &app.plan {
+        Ok(p) => match &p.video {
+            VideoPlan::Copy => ("copy".into(), "source".into()),
+            VideoPlan::Gif { .. } => ("gif".into(), "n/a".into()),
+            VideoPlan::None => ("none".into(), "n/a".into()),
+            VideoPlan::Encode { rate, .. } => match rate {
+                RateControl::Crf(_) => ("crf".into(), "auto".into()),
+                RateControl::TargetBitrate(k) => ("1-pass".into(), format!("{}kbps", k.0)),
+                RateControl::TwoPass(k) => ("2-pass".into(), format!("{}kbps", k.0)),
+            },
+        },
+        Err(_) => ("err".into(), "too small".into()),
+    };
+    let est_size = if let Some(mb) = app.settings.target_mb {
+        format!("{mb:.1}mb")
+    } else if app.plan.as_ref().is_ok_and(|p| p.is_stream_copy()) && app.meta.duration_sec > 0.0 {
+        let ratio = (app.settings.duration_sec() / app.meta.duration_sec).clamp(0.0, 1.0);
+        let est = (app.meta.size_bytes as f64 / (1024.0 * 1024.0)) * ratio;
+        format!("~{est:.1}mb")
+    } else {
+        "unknown".into()
+    };
+
+    let editable: [(&str, String, bool); 7] = [
+        ("container", app.settings.container.as_str().into(), false),
+        ("encoder", app.settings.encoder.label().into(), false),
+        ("resolution", res_val, false),
+        ("fps", fps_val, false),
+        ("crop", crop_val, true),
+        ("target", target_val, false),
+        ("quality", crf_val, false),
+    ];
+
+    out.push(Line::from(Span::styled(
+        "   output",
+        Style::default().fg(pal.muted),
+    )));
+    for (idx, (label, val, readonly)) in editable[..2].iter().enumerate() {
+        let selected = focused && app.settings_row == idx;
+        let display_val = if selected && app.editing {
+            format!("{}_", app.edit_buf)
+        } else {
+            val.clone()
+        };
+        out.push(format_row(
+            label,
+            &display_val,
+            width,
+            selected,
+            *readonly,
+            &pal,
+        ));
+    }
+
+    out.push(Line::raw(""));
+    out.push(Line::from(Span::styled(
+        "   video",
+        Style::default().fg(pal.muted),
+    )));
+    for (offset, (label, val, readonly)) in editable[2..].iter().enumerate() {
+        let idx = offset + 2;
+        let selected = focused && app.settings_row == idx;
+        let display_val = if selected && app.editing {
+            format!("{}_", app.edit_buf)
+        } else {
+            val.clone()
+        };
+        out.push(format_row(
+            label,
+            &display_val,
+            width,
+            selected,
+            *readonly,
+            &pal,
+        ));
+    }
+
+    let strip_sel = focused && app.settings_row == 9;
+    out.push(format_row(
+        "strip meta",
+        if app.settings.strip_metadata {
+            "yes"
+        } else {
+            "no"
+        },
+        width,
+        strip_sel,
+        false,
+        &pal,
+    ));
+
+    out.push(Line::raw(""));
+    out.push(Line::from(Span::styled(
+        "   estimate",
+        Style::default().fg(pal.muted),
+    )));
+    out.push(format_row("pass", &pass_val, width, false, true, &pal));
+    out.push(format_row("est size", &est_size, width, false, true, &pal));
+    out.push(format_row("est bitrate", &est_br, width, false, true, &pal));
+}
+
+fn build_audio_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
+    let pal = app.palette();
+    let focused = app.focus == Focus::Settings;
+    let rows: [(&str, String); 5] = [
+        ("mute", if app.settings.mute { "yes" } else { "no" }.into()),
+        ("bitrate", format!("{}k", app.settings.audio_bitrate_kbps)),
+        ("gain", format!("{:+.1}db", app.settings.gain_db)),
+        ("fade in", format!("{:.2}s", app.settings.fade_in)),
+        ("fade out", format!("{:.2}s", app.settings.fade_out)),
+    ];
+
+    for (idx, (label, val)) in rows.into_iter().enumerate() {
+        let selected = focused && app.settings_row == idx;
+        let display_val = if selected && app.editing {
+            format!("{}_", app.edit_buf)
+        } else {
+            val
+        };
+        out.push(format_row(
+            label,
+            &display_val,
+            width,
+            selected,
+            false,
+            &pal,
+        ));
+    }
+}
+
+fn format_row(
+    label: &str,
+    val: &str,
+    width: usize,
+    selected: bool,
+    readonly: bool,
+    pal: &crate::theme::Palette,
+) -> Line<'static> {
+    let marker = if selected { " ▸ " } else { "   " };
+    let row_bg = if selected {
+        Style::default().bg(pal.overlay_bg)
+    } else {
+        Style::default()
+    };
+    let marker_style = if selected {
+        row_bg.fg(pal.settings_accent).add_modifier(Modifier::BOLD)
+    } else {
+        row_bg
+    };
+    let label_style = if selected {
+        row_bg.fg(pal.fg).add_modifier(Modifier::BOLD)
+    } else if readonly {
+        row_bg.fg(pal.muted)
+    } else {
+        row_bg.fg(pal.fg)
+    };
+    let is_inactive_val = matches!(val, "off" | "no" | "none" | "n/a");
+    let val_style = if selected {
+        row_bg.fg(pal.settings_accent).add_modifier(Modifier::BOLD)
+    } else if readonly || is_inactive_val {
+        row_bg.fg(pal.muted)
+    } else {
+        row_bg.fg(pal.fg).add_modifier(Modifier::BOLD)
+    };
+
+    let used = 3 + label.len() + val.len() + 2;
+    let gap = width.saturating_sub(used).max(1);
+    let leader = " ".repeat(gap);
+
+    Line::from(vec![
+        Span::styled(marker, marker_style),
+        Span::styled(label.to_string(), label_style),
+        Span::styled(leader, row_bg),
+        Span::styled(val.to_string(), val_style),
+        Span::styled("  ", row_bg),
+    ])
+    .style(row_bg)
+}

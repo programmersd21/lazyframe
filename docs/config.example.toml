@@ -1,0 +1,42 @@
+# lazyframe example config
+# default location: $XDG_CONFIG_HOME/lazyframe/config.toml or ~/.config/lazyframe/config.toml
+
+[ui]
+theme = "mocha"              # mocha | rose-pine | gruvbox | vesper | terminal
+image_protocol = "auto"      # auto | kitty | sixel | iterm2 | halfblock
+diff_highlight_ms = 1500     # duration to highlight changed ffmpeg flags
+
+[defaults]
+container = "mp4"            # mp4 | mkv | webm | mov | gif | mp3 | flac | opus | m4a
+encoder = "auto"             # auto | copy | x264 | x265 | vp9 | nvenc | qsv | vaapi | videotoolbox
+hwaccel = "auto"             # auto | none | nvenc | qsv | vaapi | videotoolbox
+audio_bitrate_kbps = 128     # default audio encode bitrate
+strip_metadata = false       # drop metadata and chapters when true
+keyframe_snap = true         # snap in-point to previous keyframe
+gif_fps = 15                 # default gif framerate
+gif_width = 480              # default max gif width
+frame_grab_format = "png"    # png | webp
+
+[output]
+dir = ""                     # empty means next to the source file
+template = "{stem}_{mode}_{size}.{ext}"
+confirm_overwrite = true
+
+[scrub]
+debounce_ms = 70             # coalesce rapid h/l bursts before spawning ffmpeg
+coarse_step_sec = 5.0        # step for H/L in timeline and preview
+
+[size]
+headroom = 0.03              # muxing overhead margin reserved from target size
+
+[[size.presets]]
+label = "discord"
+mb = 9.5
+
+[[size.presets]]
+label = "whatsapp"
+mb = 15.5
+
+[[size.presets]]
+label = "email"
+mb = 24.0

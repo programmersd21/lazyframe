@@ -1,0 +1,28 @@
+[package]
+name = "lazyframe"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.88.0"
+description = "single-binary tui for everyday ffmpeg work"
+license = "MIT"
+repository = "https://github.com/programmersd21/lazyframe"
+readme = "README.md"
+keywords = ["ffmpeg", "tui", "video", "gif", "terminal"]
+categories = ["command-line-utilities", "multimedia::video"]
+exclude = ["/local/**", "/target/**", "*.lazyframe-*.part.*"]
+
+[dependencies]
+ratatui = "0.30.2"
+tachyonfx = { version = "0.25.3", default-features = false, features = ["std"] }
+ratatui-image = { version = "13.0.0-rc.2", default-features = false, features = ["crossterm"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+arboard = "3.7.0"
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

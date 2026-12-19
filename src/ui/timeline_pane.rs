@@ -1,0 +1,151 @@
+// timeline pane: dimmed waveform outside [in, out], box-drawing ruler ticks, razor-thin playhead.
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use ratatui::symbols::merge::MergeStrategy;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+
+use crate::action::Focus;
+use crate::app::App;
+use crate::media::waveform::{amp_to_block, resample_peaks};
+use crate::timecode::{format_precise, format_short};
+use crate::ui::gradient::sample_gradient;
+
+/// renders pane 3 (`3 timeline`).
+pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let pal = app.palette();
+    let focused = app.focus == Focus::Timeline;
+    let border_color = if focused {
+        pal.timeline_accent
+    } else {
+        pal.border_idle
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .merge_borders(MergeStrategy::Exact)
+        .padding(ratatui::widgets::Padding::horizontal(1))
+        .style(Style::default().bg(pal.bg))
+        .border_style(Style::default().fg(border_color))
+        .title(Span::styled(
+            " 3 timeline ",
+            Style::default().fg(if focused {
+                pal.timeline_accent
+            } else {
+                pal.muted
+            }),
+        ));
+
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.height < 3 || inner.width < 4 {
+        return;
+    }
+
+    let w = inner.width.saturating_sub(2) as usize;
+    let dur = app.meta.duration_sec.max(0.001);
+    let in_col = ((app.settings.start.0 / dur) * (w.saturating_sub(1)) as f64).round() as usize;
+    let out_col = ((app.settings.end.0 / dur) * (w.saturating_sub(1)) as f64).round() as usize;
+    let ph_col = ((app.playhead / dur) * (w.saturating_sub(1)) as f64).round() as usize;
+
+    // row 1: audio waveform dimmed outside [in, out], restrained primary accent inside.
+    let peaks = resample_peaks(&app.waveform, w);
+    let mut wave_spans = vec![Span::raw(" ")];
+    if !app.meta.has_audio() {
+        wave_spans.push(Span::styled(
+            format!("{:^w$}", "no audio"),
+            Style::default().fg(pal.muted),
+        ));
+    } else {
+        for (i, amp) in peaks.into_iter().enumerate() {
+            let ch = if i == ph_col {
+                "┃".to_string()
+            } else {
+                amp_to_block(amp).to_string()
+            };
+            let style = if i == ph_col {
+                Style::default().fg(pal.fg)
+            } else if i >= in_col && i <= out_col {
+                let span_len = out_col.saturating_sub(in_col).max(1) as f64;
+                let t = (i.saturating_sub(in_col) as f64) / span_len;
+                Style::default().fg(sample_gradient(pal.gradient, t))
+            } else {
+                Style::default().fg(pal.border_idle)
+            };
+            wave_spans.push(Span::styled(ch, style));
+        }
+    }
+
+    // row 2: crisp box-drawing ruler with ┼ keyframes, ┣/┫ trim edges, and ┃ playhead.
+    let mut kf_cols = vec![false; w];
+    for &k in &app.keyframes {
+        let col = ((k / dur) * (w.saturating_sub(1)) as f64).round() as usize;
+        if col < w {
+            kf_cols[col] = true;
+        }
+    }
+    let mut ruler_spans = vec![Span::raw(" ")];
+    for (i, &is_kf) in kf_cols.iter().enumerate() {
+        let (ch, style) = if i == ph_col {
+            ("┃", Style::default().fg(pal.fg).bg(pal.overlay_bg))
+        } else if i == in_col {
+            (
+                "┣",
+                Style::default().fg(pal.timeline_accent).bg(pal.overlay_bg),
+            )
+        } else if i == out_col {
+            (
+                "┫",
+                Style::default().fg(pal.timeline_accent).bg(pal.overlay_bg),
+            )
+        } else if is_kf && i % 2 == 0 {
+            let s = if i > in_col && i < out_col {
+                Style::default().fg(pal.muted).bg(pal.overlay_bg)
+            } else {
+                Style::default().fg(pal.muted)
+            };
+            ("┼", s)
+        } else if i > in_col && i < out_col {
+            (
+                "─",
+                Style::default().fg(pal.timeline_accent).bg(pal.overlay_bg),
+            )
+        } else {
+            ("─", Style::default().fg(pal.border_idle))
+        };
+        ruler_spans.push(Span::styled(ch, style));
+    }
+
+    // row 3: aligned summary readout with · separators.
+    let snap = if app.settings.keyframe_snap {
+        "on"
+    } else {
+        "off"
+    };
+    let left_summary = format!(
+        " in {} · out {} ({:.1}s) · snap {snap}",
+        format_precise(app.settings.start.0),
+        format_precise(app.settings.end.0),
+        app.settings.duration_sec(),
+    );
+    let right_summary = format!("{} ", format_short(app.meta.duration_sec));
+    let pad = (inner.width as usize)
+        .saturating_sub(left_summary.chars().count() + right_summary.chars().count());
+    let summary_line = Line::from(vec![
+        Span::styled(left_summary, Style::default().fg(pal.muted)),
+        Span::raw(" ".repeat(pad)),
+        Span::styled(right_summary, Style::default().fg(pal.muted)),
+    ]);
+
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(wave_spans),
+            Line::from(ruler_spans),
+            summary_line,
+        ]),
+        inner,
+    );
+}

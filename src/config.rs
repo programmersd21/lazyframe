@@ -1,0 +1,376 @@
+// configuration loader. partial toml files merge onto defaults; unknown keys warn instead of
+// silently passing so a typo like `ui.themee` never leaves the user wondering why colors ignored it.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::ffmpeg::plan::{Container, EncoderChoice, Settings, TimestampSec};
+
+/// one target-size preset shown on the `d` cycle.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SizePreset {
+    pub label: String,
+    pub mb: f64,
+}
+
+/// complete runtime config merged from defaults and optional toml file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    pub theme: String,
+    pub image_protocol: String,
+    pub diff_highlight_ms: u64,
+    pub container: Container,
+    pub encoder: EncoderChoice,
+    pub hwaccel: String,
+    pub audio_bitrate_kbps: u32,
+    pub strip_metadata: bool,
+    pub keyframe_snap: bool,
+    pub gif_fps: u32,
+    pub gif_width: u32,
+    pub frame_grab_format: String,
+    pub output_dir: String,
+    pub output_template: String,
+    pub confirm_overwrite: bool,
+    pub scrub_debounce_ms: u64,
+    pub coarse_step_sec: f64,
+    pub headroom: f64,
+    pub presets: Vec<SizePreset>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            theme: "mocha".into(),
+            image_protocol: "auto".into(),
+            diff_highlight_ms: 1500,
+            container: Container::Mp4,
+            encoder: EncoderChoice::Auto,
+            hwaccel: "auto".into(),
+            audio_bitrate_kbps: 128,
+            strip_metadata: false,
+            keyframe_snap: true,
+            gif_fps: 15,
+            gif_width: 480,
+            frame_grab_format: "png".into(),
+            output_dir: String::new(),
+            output_template: "{stem}_{mode}_{size}.{ext}".into(),
+            confirm_overwrite: true,
+            scrub_debounce_ms: 70,
+            coarse_step_sec: 5.0,
+            headroom: 0.03,
+            presets: vec![
+                SizePreset {
+                    label: "discord".into(),
+                    mb: 9.5,
+                },
+                SizePreset {
+                    label: "whatsapp".into(),
+                    mb: 15.5,
+                },
+                SizePreset {
+                    label: "email".into(),
+                    mb: 24.0,
+                },
+            ],
+        }
+    }
+}
+
+impl Config {
+    /// resolves the default config path using `$XDG_CONFIG_HOME` or `$HOME/.config`.
+    pub fn default_path() -> Option<PathBuf> {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+            && !xdg.is_empty()
+        {
+            return Some(PathBuf::from(xdg).join("lazyframe").join("config.toml"));
+        }
+        let home = std::env::var("HOME").ok()?;
+        Some(
+            PathBuf::from(home)
+                .join(".config")
+                .join("lazyframe")
+                .join("config.toml"),
+        )
+    }
+
+    /// loads config from `path` (if it exists), returning the merged config and any warnings.
+    pub fn load_from_path(path: Option<&Path>) -> (Self, Vec<String>) {
+        let mut cfg = Self::default();
+        let mut warnings = Vec::new();
+        let Some(p) = path else {
+            return (cfg, warnings);
+        };
+        if !p.exists() {
+            return (cfg, warnings);
+        }
+        let content = match std::fs::read_to_string(p) {
+            Ok(c) => c,
+            Err(e) => {
+                warnings.push(format!("config: could not read {}: {e}", p.display()));
+                return (cfg, warnings);
+            }
+        };
+        let (parsed, mut parse_warnings) = parse_str(&content);
+        warnings.append(&mut parse_warnings);
+        cfg = parsed;
+        (cfg, warnings)
+    }
+
+    /// persists the selected theme to `~/.config/lazyframe/config.toml` (creating it if needed).
+    pub fn save_theme(&self, theme: &str) {
+        let Some(path) = Self::default_path() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let updated = if existing.is_empty() {
+            format!("[ui]\ntheme = \"{theme}\"\n")
+        } else if let Ok(mut tbl) = toml::from_str::<toml::Table>(&existing) {
+            let ui = tbl
+                .entry("ui")
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+            if let Some(ui_tbl) = ui.as_table_mut() {
+                ui_tbl.insert("theme".into(), toml::Value::String(theme.to_string()));
+            }
+            toml::to_string_pretty(&tbl).unwrap_or(existing)
+        } else {
+            existing
+        };
+        let _ = std::fs::write(&path, updated);
+    }
+
+    /// builds initial `Settings` from config defaults and the probed file duration.
+    pub fn initial_settings(&self, duration_sec: f64) -> Settings {
+        Settings {
+            start: TimestampSec(0.0),
+            end: TimestampSec(duration_sec.max(0.10)),
+            container: self.container,
+            encoder: self.encoder,
+            scale: None,
+            fps: None,
+            crop: None,
+            target_mb: None,
+            crf: None,
+            audio_bitrate_kbps: self.audio_bitrate_kbps,
+            mute: false,
+            gain_db: 0.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            strip_metadata: self.strip_metadata,
+            keyframe_snap: self.keyframe_snap,
+            headroom: self.headroom,
+            gif_fps: self.gif_fps,
+            gif_width: self.gif_width,
+            allow_floor_bitrate: false,
+        }
+    }
+}
+
+/// parses a toml string onto default config values, collecting warnings for unknown keys or bad types.
+pub fn parse_str(input: &str) -> (Config, Vec<String>) {
+    let mut cfg = Config::default();
+    let mut warnings = Vec::new();
+
+    let table: toml::Table = match toml::from_str(input) {
+        Ok(t) => t,
+        Err(e) => {
+            warnings.push(format!("config: parse error: {e}"));
+            return (cfg, warnings);
+        }
+    };
+
+    for (section, val) in table {
+        match section.as_str() {
+            "ui" => merge_ui(&mut cfg, val, &mut warnings),
+            "defaults" => merge_defaults(&mut cfg, val, &mut warnings),
+            "output" => merge_output(&mut cfg, val, &mut warnings),
+            "scrub" => merge_scrub(&mut cfg, val, &mut warnings),
+            "size" => merge_size(&mut cfg, val, &mut warnings),
+            other => warnings.push(format!("config: unknown key {other}")),
+        }
+    }
+
+    (cfg, warnings)
+}
+
+fn merge_ui(cfg: &mut Config, val: toml::Value, warnings: &mut Vec<String>) {
+    let Some(tbl) = val.as_table() else {
+        warnings.push("config: ui must be a table".into());
+        return;
+    };
+    for (k, v) in tbl {
+        match k.as_str() {
+            "theme" => match v.as_str() {
+                Some(s) => cfg.theme = s.to_string(),
+                None => warnings.push("config: ui.theme must be a string".into()),
+            },
+            "image_protocol" => match v.as_str() {
+                Some(s)
+                    if [
+                        "auto",
+                        "kitty",
+                        "sixel",
+                        "iterm2",
+                        "halfblock",
+                        "halfblocks",
+                    ]
+                    .contains(&s.trim().to_ascii_lowercase().as_str()) =>
+                {
+                    cfg.image_protocol = s.trim().to_ascii_lowercase();
+                }
+                Some(_) => warnings.push(
+                    "config: ui.image_protocol must be auto, kitty, sixel, iterm2, or halfblock"
+                        .into(),
+                ),
+                None => warnings.push("config: ui.image_protocol must be a string".into()),
+            },
+            "diff_highlight_ms" => match v.as_integer().filter(|n| *n >= 0) {
+                Some(n) => cfg.diff_highlight_ms = n as u64,
+                None => warnings
+                    .push("config: ui.diff_highlight_ms must be a non-negative integer".into()),
+            },
+            other => warnings.push(format!("config: unknown key ui.{other}")),
+        }
+    }
+}
+
+fn merge_defaults(cfg: &mut Config, val: toml::Value, warnings: &mut Vec<String>) {
+    let Some(tbl) = val.as_table() else {
+        warnings.push("config: defaults must be a table".into());
+        return;
+    };
+    for (k, v) in tbl {
+        match k.as_str() {
+            "container" => match v.as_str().and_then(Container::parse) {
+                Some(c) => cfg.container = c,
+                None => warnings.push("config: defaults.container is invalid".into()),
+            },
+            "encoder" => match v.as_str().and_then(EncoderChoice::parse) {
+                Some(e) => cfg.encoder = e,
+                None => warnings.push("config: defaults.encoder is invalid".into()),
+            },
+            "hwaccel" => match v.as_str() {
+                Some(s) => cfg.hwaccel = s.to_string(),
+                None => warnings.push("config: defaults.hwaccel must be a string".into()),
+            },
+            "audio_bitrate_kbps" => match v.as_integer().filter(|n| (1..=512).contains(n)) {
+                Some(n) => cfg.audio_bitrate_kbps = n as u32,
+                None => warnings
+                    .push("config: defaults.audio_bitrate_kbps must be between 1 and 512".into()),
+            },
+            "strip_metadata" => match v.as_bool() {
+                Some(b) => cfg.strip_metadata = b,
+                None => warnings.push("config: defaults.strip_metadata must be a bool".into()),
+            },
+            "keyframe_snap" => match v.as_bool() {
+                Some(b) => cfg.keyframe_snap = b,
+                None => warnings.push("config: defaults.keyframe_snap must be a bool".into()),
+            },
+            "gif_fps" => match v.as_integer().filter(|n| (1..=60).contains(n)) {
+                Some(n) => cfg.gif_fps = n as u32,
+                None => warnings.push("config: defaults.gif_fps must be between 1 and 60".into()),
+            },
+            "gif_width" => match v.as_integer().filter(|n| (2..=7680).contains(n)) {
+                Some(n) => cfg.gif_width = n as u32,
+                None => {
+                    warnings.push("config: defaults.gif_width must be between 2 and 7680".into())
+                }
+            },
+            "frame_grab_format" => match v.as_str() {
+                Some(s) => cfg.frame_grab_format = s.to_string(),
+                None => warnings.push("config: defaults.frame_grab_format must be a string".into()),
+            },
+            other => warnings.push(format!("config: unknown key defaults.{other}")),
+        }
+    }
+}
+
+fn merge_output(cfg: &mut Config, val: toml::Value, warnings: &mut Vec<String>) {
+    let Some(tbl) = val.as_table() else {
+        warnings.push("config: output must be a table".into());
+        return;
+    };
+    for (k, v) in tbl {
+        match k.as_str() {
+            "dir" => match v.as_str() {
+                Some(s) => cfg.output_dir = s.to_string(),
+                None => warnings.push("config: output.dir must be a string".into()),
+            },
+            "template" => match v.as_str() {
+                Some(s) => cfg.output_template = s.to_string(),
+                None => warnings.push("config: output.template must be a string".into()),
+            },
+            "confirm_overwrite" => match v.as_bool() {
+                Some(b) => cfg.confirm_overwrite = b,
+                None => warnings.push("config: output.confirm_overwrite must be a bool".into()),
+            },
+            other => warnings.push(format!("config: unknown key output.{other}")),
+        }
+    }
+}
+
+fn merge_scrub(cfg: &mut Config, val: toml::Value, warnings: &mut Vec<String>) {
+    let Some(tbl) = val.as_table() else {
+        warnings.push("config: scrub must be a table".into());
+        return;
+    };
+    for (k, v) in tbl {
+        match k.as_str() {
+            "debounce_ms" => match v.as_integer().filter(|n| (0..=5000).contains(n)) {
+                Some(n) => cfg.scrub_debounce_ms = n as u64,
+                None => {
+                    warnings.push("config: scrub.debounce_ms must be between 0 and 5000".into())
+                }
+            },
+            "coarse_step_sec" => match v.as_float().or_else(|| v.as_integer().map(|i| i as f64)) {
+                Some(f) if f.is_finite() && (0.0..=3600.0).contains(&f) && f > 0.0 => {
+                    cfg.coarse_step_sec = f
+                }
+                _ => {
+                    warnings.push("config: scrub.coarse_step_sec must be between 0 and 3600".into())
+                }
+            },
+            other => warnings.push(format!("config: unknown key scrub.{other}")),
+        }
+    }
+}
+
+fn merge_size(cfg: &mut Config, val: toml::Value, warnings: &mut Vec<String>) {
+    let Some(tbl) = val.as_table() else {
+        warnings.push("config: size must be a table".into());
+        return;
+    };
+    for (k, v) in tbl {
+        match k.as_str() {
+            "headroom" => match v.as_float().or_else(|| v.as_integer().map(|i| i as f64)) {
+                Some(f) if (0.0..=0.5).contains(&f) => cfg.headroom = f,
+                _ => warnings.push("config: size.headroom must be between 0.0 and 0.5".into()),
+            },
+            "presets" => match v.as_array() {
+                Some(arr) => {
+                    let mut parsed = Vec::new();
+                    for item in arr {
+                        match item.clone().try_into::<SizePreset>() {
+                            Ok(p) if p.mb.is_finite() && p.mb > 0.0 && p.mb <= 1_000_000.0 => {
+                                parsed.push(p)
+                            }
+                            Ok(_) => {
+                                warnings.push("config: size.presets mb must be positive".into())
+                            }
+                            Err(e) => warnings.push(format!("config: bad size preset: {e}")),
+                        }
+                    }
+                    if !parsed.is_empty() {
+                        cfg.presets = parsed;
+                    }
+                }
+                None => warnings.push("config: size.presets must be an array".into()),
+            },
+            other => warnings.push(format!("config: unknown key size.{other}")),
+        }
+    }
+}

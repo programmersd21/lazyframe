@@ -1,0 +1,41 @@
+# keybindings
+
+press `?` inside lazyframe to open the interactive help overlay.
+
+mouse support depends on the terminal or multiplexer forwarding xterm mouse reports. in tmux, enable this with `set -g mouse on`. all editing actions are also available from the keyboard.
+
+| context | key | action |
+|---|---|---|
+| global | `1` / `2` / `3` | focus preview, settings, or timeline |
+| global | `Tab` / `Shift+Tab` | cycle pane focus |
+| global | `i` / `o` | set trim in-point or out-point at the playhead |
+| global | `I` / `O` | reset in-point to start or out-point to end |
+| global | `[` / `]` | jump to previous or next keyframe |
+| global | `Home` / `End` | jump to trim in-point or out-point |
+| global | `y` | copy the ffmpeg command |
+| global | `Enter` | start rendering |
+| global | `x` | cancel the current render |
+| global | `u` / `Ctrl+R` | undo / redo |
+| global | `t` | change theme |
+| global | `p` | play or pause preview with audio |
+| global | `v` | show or hide the ffmpeg command bar |
+| global | `?` | open or close help |
+| global | `q` / `Ctrl+C` | quit |
+| mouse | click / drag | focus panes, scrub the timeline, switch tabs, change settings, or copy the command |
+| mouse | scroll | scrub frames or move through settings |
+| preview | `h` / `l` | scrub one frame; move crop while crop mode is active |
+| preview | `H` / `L` | scrub by the coarse step; resize crop while crop mode is active |
+| preview | `k` / `j` | move crop up or down while crop mode is active |
+| preview | `K` / `J` | resize crop up or down while crop mode is active |
+| preview | `c` / `r` / `z` | toggle crop / cycle aspect ratio / reset crop |
+| preview | `g` | save a frame at the playhead |
+| timeline | `h` / `l` | scrub one frame |
+| timeline | `H` / `L` | scrub by the coarse step |
+| timeline | `s` / `Space` | toggle keyframe snapping / jump to the nearer trim point |
+| settings | `j` / `k` | move between rows |
+| settings | `h` / `l` | change the selected value |
+| settings | `H` / `L` | change the selected value by a larger step |
+| settings | `n` | type an exact value when supported by the selected row |
+| settings | `d` / `m` | cycle target-size presets / toggle metadata stripping |
+| settings | `e` / `a` | select encode / audio tab |
+| help overlay | `j` / `k`, `PgUp` / `PgDn`, `g` / `G` | scroll long help (also mouse wheel) |

@@ -1,0 +1,4 @@
+/target
+/local
+*.lazyframe-*.part.*
+.DS_Store

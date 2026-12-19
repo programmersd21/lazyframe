@@ -1,0 +1,33 @@
+# ffmpeg implementation notes
+
+this page records behavior and failure cases that are easy to miss when changing `src/ffmpeg/` or `src/media/`.
+
+## process output
+
+the render runner reads ffmpeg progress from stdout and drains stderr on a separate thread. if stderr is not drained, its pipe can fill and block the child process. the runner retains the latest 40 stderr lines for failure details.
+
+ffmpeg's `-progress pipe:1` output includes `out_time_us`. the parser prefers that key and treats `out_time_ms` as microseconds only when `out_time_us` is absent.
+
+## seeking and stream copy
+
+input seeking uses `-ss` before `-i` for faster seeking. with stream copy, `-avoid_negative_ts make_zero` helps normalize timestamps after seeking. stream-copy trim points may be constrained by source keyframes; they are not frame-accurate cuts.
+
+## two-pass encoding
+
+the first pass omits audio and writes statistics to a per-render passlog directory. it sends video to the platform null device (`NUL` on windows, `/dev/null` elsewhere). pass logs are removed after success, cancellation, or failure.
+
+## crop and scale
+
+crop coordinates and dimensions are aligned to even pixels for common 4:2:0 formats. the free dimension in width- or height-based scaling uses ffmpeg's `-2` value to preserve aspect ratio while producing an even dimension.
+
+## gif export
+
+gif output uses an `fps` and `lanczos` scale chain, `palettegen=stats_mode=diff`, and `paletteuse=dither=bayer:bayer_scale=5`. target-size settings do not apply to gif output.
+
+## target-size estimates
+
+target sizes use binary megabytes (1 mib = 1,048,576 bytes). the bitrate planner reserves configurable headroom for container overhead and audio. actual output size can still differ because of codec and muxer behavior.
+
+## real ffmpeg verification
+
+for changes to ffmpeg argument generation or media processing, test with a real ffmpeg build and record the command, ffmpeg version, input characteristics, and observed result in the pull request.

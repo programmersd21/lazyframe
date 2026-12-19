@@ -1,0 +1,397 @@
+// background ffmpeg runner with stdout progress parsing, stderr draining, and safe cleanup.
+// i drain stderr on its own thread because an unread pipe fills at ~64k and ffmpeg then
+// blocks forever, which looks exactly like a hung encode.
+
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::ffmpeg::args::FfmpegCommand;
+
+/// maximum stderr lines retained in the ring buffer for error reporting.
+pub const STDERR_TAIL_LINES: usize = 40;
+
+/// events emitted by the background render thread to the ui loop.
+#[derive(Debug, Clone)]
+pub enum RenderEvent {
+    Progress {
+        fraction: f64,
+        speed: Option<String>,
+        fps: Option<String>,
+        size_bytes: Option<u64>,
+        eta_secs: Option<u64>,
+        pass: u8,
+        passes: u8,
+    },
+    Finished {
+        output: PathBuf,
+        size_bytes: u64,
+    },
+    Cancelled,
+    Failed {
+        reason: String,
+        stderr_tail: Vec<String>,
+    },
+}
+
+/// parsed snapshot from one ffmpeg `-progress pipe:1` block.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProgressSnapshot {
+    pub out_time_us: Option<u64>,
+    pub speed: Option<String>,
+    pub fps: Option<String>,
+    pub total_size: Option<u64>,
+    pub ended: bool,
+}
+
+/// incremental parser for ffmpeg `-progress pipe:1` `key=value` lines.
+#[derive(Debug, Default)]
+pub struct ProgressParser {
+    cur: ProgressSnapshot,
+}
+
+impl ProgressParser {
+    /// feeds one line and returns a completed snapshot when `progress=continue|end` arrives.
+    pub fn feed_line(&mut self, line: &str) -> Option<ProgressSnapshot> {
+        let (key, val) = line.trim().split_once('=')?;
+        let val = val.trim();
+        match key.trim() {
+            "out_time_us" => {
+                if let Ok(v) = val.parse::<u64>() {
+                    self.cur.out_time_us = Some(v);
+                }
+            }
+            "out_time_ms" => {
+                // ffmpeg's out_time_ms key is actually microseconds; only use it if out_time_us is absent.
+                if self.cur.out_time_us.is_none()
+                    && let Ok(v) = val.parse::<u64>()
+                {
+                    self.cur.out_time_us = Some(v);
+                }
+            }
+            "speed" => {
+                if val != "N/A" && !val.is_empty() {
+                    self.cur.speed = Some(val.to_string());
+                } else {
+                    self.cur.speed = None;
+                }
+            }
+            "fps" => {
+                if val != "N/A" && !val.is_empty() {
+                    self.cur.fps = Some(val.to_string());
+                } else {
+                    self.cur.fps = None;
+                }
+            }
+            "total_size" => {
+                if val != "N/A"
+                    && let Ok(v) = val.parse::<u64>()
+                {
+                    self.cur.total_size = Some(v);
+                } else {
+                    self.cur.total_size = None;
+                }
+            }
+            "progress" => {
+                let mut snap = std::mem::take(&mut self.cur);
+                snap.ended = val == "end";
+                return Some(snap);
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+/// computes total weighted fraction in 0.0..=1.0 across single- or two-pass commands.
+pub fn compute_fraction(
+    done_weight: f64,
+    current_weight: f64,
+    out_time_us: Option<u64>,
+    duration_sec: f64,
+) -> f64 {
+    let pass_frac = match out_time_us {
+        Some(us) if duration_sec > 0.0 => (us as f64 / 1_000_000.0 / duration_sec).clamp(0.0, 1.0),
+        _ => 0.0,
+    };
+    (done_weight + current_weight * pass_frac).clamp(0.0, 1.0)
+}
+
+/// handle to a running render job. dropping it cancels the child and cleans up temp files.
+pub struct RenderJob {
+    pub rx: mpsc::Receiver<RenderEvent>,
+    cancel: Arc<AtomicBool>,
+    temp_output: PathBuf,
+    passlog_dir: Option<PathBuf>,
+    finished: Arc<AtomicBool>,
+    child_slot: Arc<Mutex<Option<Child>>>,
+}
+
+impl RenderJob {
+    /// spawns a background thread that runs `commands` sequentially and renames `temp_output` to `final_output`.
+    pub fn spawn(
+        commands: Vec<FfmpegCommand>,
+        temp_output: PathBuf,
+        final_output: PathBuf,
+        passlog_dir: Option<PathBuf>,
+        duration_sec: f64,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+
+        let cancel_bg = Arc::clone(&cancel);
+        let finished_bg = Arc::clone(&finished);
+        let child_bg = Arc::clone(&child_slot);
+        let temp_bg = temp_output.clone();
+        let passlog_bg = passlog_dir.clone();
+
+        // dedicated render thread so the ui stays responsive at 60fps during multi-minute encodes.
+        thread::spawn(move || {
+            let started = Instant::now();
+            let passes = commands.len() as u8;
+            let mut done_weight = 0.0;
+
+            for (idx, cmd) in commands.iter().enumerate() {
+                if cancel_bg.load(Ordering::SeqCst) {
+                    cleanup_paths(&temp_bg, passlog_bg.as_deref());
+                    let _ = tx.send(RenderEvent::Cancelled);
+                    finished_bg.store(true, Ordering::SeqCst);
+                    return;
+                }
+
+                let pass_num = (idx + 1) as u8;
+                let program = cmd.argv.first().map(String::as_str).unwrap_or("ffmpeg");
+                let args = if cmd.argv.len() > 1 {
+                    &cmd.argv[1..]
+                } else {
+                    &[]
+                };
+
+                let mut child = match Command::new(program)
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                {
+                    Ok(c) => c,
+                    Err(e) => {
+                        cleanup_paths(&temp_bg, passlog_bg.as_deref());
+                        let _ = tx.send(RenderEvent::Failed {
+                            reason: format!("failed to spawn ffmpeg: {e}"),
+                            stderr_tail: vec![e.to_string()],
+                        });
+                        finished_bg.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                };
+
+                let stdout = child.stdout.take();
+                let stderr = child.stderr.take();
+                let tail: Arc<Mutex<VecDeque<String>>> =
+                    Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_LINES)));
+
+                let tail_drainer = Arc::clone(&tail);
+                // stderr drainer prevents ffmpeg from deadlocking on a full pipe buffer.
+                let stderr_handle = stderr.map(|err_pipe| {
+                    thread::spawn(move || {
+                        let reader = BufReader::new(err_pipe);
+                        for line in reader.lines().map_while(Result::ok) {
+                            if let Ok(mut buf) = tail_drainer.lock() {
+                                if buf.len() == STDERR_TAIL_LINES {
+                                    buf.pop_front();
+                                }
+                                buf.push_back(line);
+                            }
+                        }
+                    })
+                });
+
+                if let Ok(mut slot) = child_bg.lock() {
+                    *slot = Some(child);
+                } else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    cleanup_paths(&temp_bg, passlog_bg.as_deref());
+                    let _ = tx.send(RenderEvent::Failed {
+                        reason: "render process state is unavailable".into(),
+                        stderr_tail: Vec::new(),
+                    });
+                    finished_bg.store(true, Ordering::SeqCst);
+                    return;
+                }
+
+                if let Some(out_pipe) = stdout {
+                    let reader = BufReader::new(out_pipe);
+                    let mut parser = ProgressParser::default();
+                    for line in reader.lines().map_while(Result::ok) {
+                        if cancel_bg.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if let Some(snap) = parser.feed_line(&line) {
+                            let fraction = compute_fraction(
+                                done_weight,
+                                cmd.weight,
+                                snap.out_time_us,
+                                duration_sec,
+                            );
+                            // only show eta after 3% so early cold-start noise does not claim 400 hours.
+                            let eta_secs = if fraction > 0.03 {
+                                let elapsed = started.elapsed().as_secs_f64();
+                                let rem = elapsed * (1.0 - fraction) / fraction;
+                                Some(rem.round() as u64)
+                            } else {
+                                None
+                            };
+                            let _ = tx.send(RenderEvent::Progress {
+                                fraction,
+                                speed: snap.speed,
+                                fps: snap.fps,
+                                size_bytes: snap.total_size,
+                                eta_secs,
+                                pass: pass_num,
+                                passes,
+                            });
+                        }
+                    }
+                }
+
+                let mut taken_child = child_bg.lock().ok().and_then(|mut s| s.take());
+                if cancel_bg.load(Ordering::SeqCst) {
+                    if let Some(ref mut c) = taken_child {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
+                    cleanup_paths(&temp_bg, passlog_bg.as_deref());
+                    let _ = tx.send(RenderEvent::Cancelled);
+                    finished_bg.store(true, Ordering::SeqCst);
+                    return;
+                }
+
+                let status = taken_child.as_mut().and_then(|c| c.wait().ok());
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
+
+                if !matches!(status, Some(s) if s.success()) {
+                    let stderr_tail: Vec<String> = tail
+                        .lock()
+                        .map(|b| b.iter().cloned().collect())
+                        .unwrap_or_default();
+                    let reason = stderr_tail
+                        .iter()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .cloned()
+                        .unwrap_or_else(|| "ffmpeg exited with non-zero status".into());
+                    cleanup_paths(&temp_bg, passlog_bg.as_deref());
+                    let _ = tx.send(RenderEvent::Failed {
+                        reason,
+                        stderr_tail,
+                    });
+                    finished_bg.store(true, Ordering::SeqCst);
+                    return;
+                }
+
+                done_weight += cmd.weight;
+            }
+
+            // Do not silently replace a destination: the UI may have been configured
+            // without a confirmation prompt, but users still own existing files.
+            // Hard-link installation is atomic and fails if the destination already exists,
+            // avoiding the check-then-rename race that can clobber another process's file.
+            if let Err(e) = std::fs::hard_link(&temp_bg, &final_output) {
+                cleanup_paths(&temp_bg, passlog_bg.as_deref());
+                let reason = if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    format!("output already exists: {}", final_output.display())
+                } else {
+                    format!("failed to move output into place: {e}")
+                };
+                let _ = tx.send(RenderEvent::Failed {
+                    reason,
+                    stderr_tail: vec![e.to_string()],
+                });
+                finished_bg.store(true, Ordering::SeqCst);
+                return;
+            }
+            if let Err(e) = std::fs::remove_file(&temp_bg) {
+                cleanup_paths(&temp_bg, passlog_bg.as_deref());
+                let _ = tx.send(RenderEvent::Failed {
+                    reason: format!("failed to finalize output: {e}"),
+                    stderr_tail: vec![e.to_string()],
+                });
+                finished_bg.store(true, Ordering::SeqCst);
+                return;
+            }
+
+            if let Some(dir) = passlog_bg.as_deref() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            let size_bytes = std::fs::metadata(&final_output)
+                .map(|m| m.len())
+                .unwrap_or(0);
+            let _ = tx.send(RenderEvent::Finished {
+                output: final_output,
+                size_bytes,
+            });
+            finished_bg.store(true, Ordering::SeqCst);
+        });
+
+        Self {
+            rx,
+            cancel,
+            temp_output,
+            passlog_dir,
+            finished,
+            child_slot,
+        }
+    }
+
+    /// requests cancellation and kills the active child process if one is running.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        if let Ok(mut slot) = self.child_slot.lock()
+            && let Some(child) = slot.as_mut()
+        {
+            let _ = child.kill();
+        }
+    }
+}
+
+impl Drop for RenderJob {
+    fn drop(&mut self) {
+        if !self.finished.load(Ordering::SeqCst) {
+            self.cancel();
+            // give the child a moment to release file handles before cleaning up temp paths.
+            if let Ok(mut slot) = self.child_slot.lock()
+                && let Some(mut child) = slot.take()
+            {
+                let _ = child.wait();
+            }
+            cleanup_paths(&self.temp_output, self.passlog_dir.as_deref());
+            // brief yield if the worker thread was still between kill and cleanup.
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+fn cleanup_paths(temp_output: &Path, passlog_dir: Option<&Path>) {
+    if temp_output.exists() {
+        let _ = std::fs::remove_file(temp_output);
+    }
+    if let Some(dir) = passlog_dir
+        && dir.exists()
+    {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
