@@ -2,7 +2,7 @@
 name = "lazyframe"
 version = "1.0.0"
 edition = "2024"
-rust-version = "1.88.0"
+rust-version = "1.90.0"
 description = "single-binary tui for everyday ffmpeg work"
 license = "MIT"
 repository = "https://github.com/programmersd21/lazyframe"

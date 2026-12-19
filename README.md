@@ -3,9 +3,9 @@
   <br><br>
   <img src="assets/demo.png" alt="lazyframe terminal interface" width="900">
   <br><br>
-  <a href="https://github.com/programmersd21/lazyframe/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/programmersd21/lazyframe/ci.yml?style=for-the-badge&label=CI&color=555555" alt="CI"></a>
-  <a href="https://github.com/programmersd21/lazyframe/releases/latest"><img src="https://img.shields.io/github/v/release/programmersd21/lazyframe?style=for-the-badge&label=release&color=555555" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/programmersd21/lazyframe?style=for-the-badge&label=license&color=555555" alt="MIT license"></a>
+  <a href="https://github.com/programmersd21/lazyframe/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/programmersd21/lazyframe/ci.yml?style=for-the-badge&amp;label=CI&amp;labelColor=000000&amp;color=000000" alt="CI"></a>
+  <a href="https://github.com/programmersd21/lazyframe/releases/latest"><img src="https://img.shields.io/github/v/release/programmersd21/lazyframe?style=for-the-badge&amp;label=release&amp;labelColor=000000&amp;color=000000" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/programmersd21/lazyframe?style=for-the-badge&amp;label=license&amp;labelColor=000000&amp;color=000000" alt="MIT license"></a>
 </div>
 
 **a terminal video editor for everyday ffmpeg tasks.** trim clips, crop and resize video, target a file size, export gifs, adjust audio, and inspect the exact ffmpeg command before rendering.
@@ -22,7 +22,7 @@
 ## requirements
 
 - ffmpeg 4.4 or newer, with both `ffmpeg` and `ffprobe` on `PATH`.
-- rust 1.88 or newer when building from source.
+- rust 1.90 or newer when building from source.
 - a terminal that supports unicode. kitty graphics, sixel, and iterm2 image protocols improve preview detail but are optional. other terminals use a half-block preview. you can force it with `ui.image_protocol = "halfblock"` in your config.
 - mouse input uses the standard xterm mouse-reporting protocol supported by terminals such as kitty, alacritty, and foot. when running inside tmux, enable mouse reporting with `set -g mouse on`; keyboard shortcuts remain available without mouse support.
 
