@@ -4,6 +4,7 @@
   <p>
     <a href="https://github.com/programmersd21/lazyframe/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/programmersd21/lazyframe/ci.yml?style=for-the-badge&amp;label=ci&amp;labelColor=000&amp;color=555&amp;logo=githubactions&amp;logoColor=fff" alt="CI status"></a>
     <a href="https://github.com/programmersd21/lazyframe/releases/latest"><img src="https://img.shields.io/github/v/release/programmersd21/lazyframe?style=for-the-badge&amp;label=release&amp;labelColor=000&amp;color=555&amp;logo=github&amp;logoColor=fff" alt="Latest release"></a>
+    <a href="https://aur.archlinux.org/packages/lazyframe-bin"><img src="https://img.shields.io/aur/version/lazyframe-bin?style=for-the-badge&amp;label=aur&amp;labelColor=000&amp;color=555&amp;logo=archlinux&amp;logoColor=fff" alt="AUR version"></a>
     <a href="https://github.com/programmersd21/lazyframe"><img src="https://img.shields.io/github/stars/programmersd21/lazyframe?style=for-the-badge&amp;label=stars&amp;labelColor=000&amp;color=555&amp;logo=github&amp;logoColor=fff" alt="GitHub stars"></a>
     <a href="https://github.com/programmersd21/lazyframe/releases"><img src="https://img.shields.io/github/downloads/programmersd21/lazyframe/total?style=for-the-badge&amp;label=downloads&amp;labelColor=000&amp;color=555&amp;logo=github&amp;logoColor=fff" alt="GitHub release downloads"></a>
     <a href="https://github.com/programmersd21/lazyframe"><img src="https://img.shields.io/github/forks/programmersd21/lazyframe?style=for-the-badge&amp;label=forks&amp;labelColor=000&amp;color=555&amp;logo=github&amp;logoColor=fff" alt="GitHub forks"></a>
@@ -41,6 +42,12 @@ install with cargo to download and build lazyframe from crates.io, so you can in
 
 ```sh
 cargo install lazyframe
+```
+
+install the prebuilt package on arch linux with an aur helper:
+
+```sh
+paru -S lazyframe-bin
 ```
 
 prebuilt binaries are also available from [github releases](https://github.com/programmersd21/lazyframe/releases). choose the archive for your operating system and cpu if you prefer not to build with cargo. release archives contain the binary, this readme, and the mit license. ffmpeg is a separate dependency and is not bundled.
