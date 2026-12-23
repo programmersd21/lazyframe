@@ -284,6 +284,8 @@ fn build_audio_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
 }
 
 fn build_more_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
+    // same sectioned rhythm as the encode tab: label, rows, hairline. the fx tab
+    // carries options that do not fit encode/audio, so grouping is what keeps it readable.
     let pal = app.palette();
     let focused = app.focus == Focus::Settings;
 
@@ -312,21 +314,30 @@ fn build_more_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
         format!("on · {subtitle_count} in file")
     };
 
+    // row order here is load-bearing: change_setting/apply_typed_value and the
+    // mouse map in input.rs all index by these positions.
     let rows: [(&str, String); 6] = [
         ("trim mode", app.settings.trim_mode.label().into()),
+        ("segments", segments_val),
         ("rotation", app.settings.rotation.label().into()),
         ("flip", app.settings.flip.label().into()),
         ("subtitles", subtitles_val),
         ("profile", profile_val),
-        ("segments", segments_val),
     ];
 
-    for (idx, (label, val)) in rows.into_iter().enumerate() {
+    let section = |out: &mut Vec<Line<'static>>, title: &str| {
+        out.push(Line::from(Span::styled(
+            format!("   {title}"),
+            Style::default().fg(pal.muted),
+        )));
+    };
+    let row = |out: &mut Vec<Line<'static>>, idx: usize| {
+        let (label, val) = &rows[idx];
         let selected = focused && app.settings_row == idx;
         let display_val = if selected && app.editing {
             format!("{}_", app.edit_buf)
         } else {
-            val
+            val.clone()
         };
         out.push(format_row(
             label,
@@ -336,19 +347,28 @@ fn build_more_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
             false,
             &pal,
         ));
-    }
+    };
 
+    section(out, "trim");
+    row(out, 0);
+    row(out, 1);
+    push_divider(width, &pal, out);
+    section(out, "transform");
+    row(out, 2);
+    row(out, 3);
+    push_divider(width, &pal, out);
+    section(out, "tracks");
+    row(out, 4);
+    push_divider(width, &pal, out);
+    section(out, "profile");
+    row(out, 5);
     push_divider(width, &pal, out);
     out.push(Line::from(Span::styled(
-        "   P save · R rename · D dup · X del",
+        "   P save · R rename · D duplicate · X delete",
         Style::default().fg(pal.muted),
     )));
     out.push(Line::from(Span::styled(
-        "   W export · U import profiles (type path)",
-        Style::default().fg(pal.muted),
-    )));
-    out.push(Line::from(Span::styled(
-        "   timeline: a add seg · ,/. pick · C concat",
+        "   W export · U import · timeline a/,/. segments",
         Style::default().fg(pal.muted),
     )));
 }

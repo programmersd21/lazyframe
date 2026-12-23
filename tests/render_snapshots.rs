@@ -219,3 +219,41 @@ fn frame_cache_evicts_lru() {
     assert!(cache.get(k2).is_none());
     assert!(cache.get(k3).is_some());
 }
+
+#[test]
+fn fx_tab_renders_grouped_sections_at_minimum_size() {
+    use lazyframe::action::SettingsTab;
+
+    let mut app = fake_app();
+    app.settings_tab = SettingsTab::More;
+    let backend = TestBackend::new(80, 24);
+    let mut term = Terminal::new(backend).expect("term");
+    term.draw(|f| ui::draw(f, &mut app)).expect("draw");
+    let text = buffer_text(&term);
+    for needle in [
+        "trim",
+        "trim mode",
+        "segments",
+        "transform",
+        "rotation",
+        "flip",
+        "tracks",
+        "subtitles",
+        "profile",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?}:\n{text}");
+    }
+}
+
+#[test]
+fn preview_pane_shows_active_transform_indicator() {
+    use lazyframe::ffmpeg::plan::Rotation;
+
+    let mut app = fake_app();
+    app.settings.rotation = Rotation::Cw90;
+    let backend = TestBackend::new(100, 30);
+    let mut term = Terminal::new(backend).expect("term");
+    term.draw(|f| ui::draw(f, &mut app)).expect("draw");
+    let text = buffer_text(&term);
+    assert!(text.contains("rot 90° cw"), "{text}");
+}

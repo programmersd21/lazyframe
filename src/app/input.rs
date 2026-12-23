@@ -83,6 +83,25 @@ impl App {
                                     self.settings_row = r;
                                 }
                             }
+                        } else if self.settings_tab == SettingsTab::More {
+                            // fx rows sit under section headers; map clicks through them,
+                            // mirroring the encode tab layout above.
+                            let mapped = match inner_row {
+                                1 => Some(0),
+                                2 => Some(1),
+                                5 => Some(2),
+                                6 => Some(3),
+                                9 => Some(4),
+                                12 => Some(5),
+                                _ => None,
+                            };
+                            if let Some(r) = mapped {
+                                if self.settings_row == r {
+                                    self.handle_action(Action::SettingsChange(1));
+                                } else {
+                                    self.settings_row = r;
+                                }
+                            }
                         } else {
                             let max = self.settings_row_count().saturating_sub(1);
                             let r = inner_row.min(max);
@@ -302,6 +321,7 @@ impl App {
             }
             Action::Undo => {
                 if let Some(snapshot) = self.undo_history.pop() {
+                    let before = self.settings.clone();
                     self.redo_history.push(crate::app::state::EditSnapshot {
                         settings: self.settings.clone(),
                         audio_stream: self.audio_stream,
@@ -309,6 +329,7 @@ impl App {
                     self.settings = snapshot.settings;
                     self.audio_stream = snapshot.audio_stream;
                     self.recompute_plan(true);
+                    self.refresh_preview_for_transforms(before.rotation, before.flip);
                     self.refresh_overlay_from_cache();
                     self.dirty = true;
                 } else {
@@ -317,6 +338,7 @@ impl App {
             }
             Action::Redo => {
                 if let Some(snapshot) = self.redo_history.pop() {
+                    let before = self.settings.clone();
                     self.undo_history.push(crate::app::state::EditSnapshot {
                         settings: self.settings.clone(),
                         audio_stream: self.audio_stream,
@@ -324,6 +346,7 @@ impl App {
                     self.settings = snapshot.settings;
                     self.audio_stream = snapshot.audio_stream;
                     self.recompute_plan(true);
+                    self.refresh_preview_for_transforms(before.rotation, before.flip);
                     self.refresh_overlay_from_cache();
                     self.dirty = true;
                 } else {

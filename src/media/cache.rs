@@ -11,17 +11,52 @@ pub const MAX_CACHE_FRAMES: usize = 48;
 pub const MAX_CACHE_BYTES: usize = 96 * 1024 * 1024;
 
 /// cache key bucketed at 100ms precision and target preview width.
+/// the transform bits matter because rotating a frame changes the picture itself;
+/// without them the cache would happily serve yesterday's unrotated frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FrameKey {
     pub bucket_100ms: u64,
     pub px_w: u32,
+    pub transform: u8,
 }
 
 impl FrameKey {
-    /// builds a key from timestamp in seconds and scaled preview pixel width.
+    /// builds an untransformed key from timestamp in seconds and preview pixel width.
     pub fn new(time_sec: f64, px_w: u32) -> Self {
         let bucket_100ms = (time_sec.max(0.0) * 10.0).round() as u64;
-        Self { bucket_100ms, px_w }
+        Self {
+            bucket_100ms,
+            px_w,
+            transform: 0,
+        }
+    }
+
+    /// builds a key for a rotated/flipped preview frame.
+    pub fn with_transform(
+        time_sec: f64,
+        px_w: u32,
+        rotation: crate::ffmpeg::plan::Rotation,
+        flip: crate::ffmpeg::plan::Flip,
+    ) -> Self {
+        use crate::ffmpeg::plan::{Flip, Rotation};
+        let rot_bits = match rotation {
+            Rotation::None => 0u8,
+            Rotation::Cw90 => 1,
+            Rotation::Rot180 => 2,
+            Rotation::Ccw90 => 3,
+        };
+        let flip_bits = match flip {
+            Flip::None => 0u8,
+            Flip::Horizontal => 1,
+            Flip::Vertical => 2,
+            Flip::Both => 3,
+        };
+        let bucket_100ms = (time_sec.max(0.0) * 10.0).round() as u64;
+        Self {
+            bucket_100ms,
+            px_w,
+            transform: (rot_bits << 2) | flip_bits,
+        }
     }
 }
 

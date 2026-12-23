@@ -215,6 +215,8 @@ impl App {
             }
         }
         if self.settings != before {
+            let prev_rotation = before.rotation;
+            let prev_flip = before.flip;
             self.floor_armed = false;
             self.settings.allow_floor_bitrate = false;
             // a manual tweak means the working settings no longer match the applied
@@ -231,9 +233,33 @@ impl App {
             self.redo_stack.clear();
             self.redo_history.clear();
             self.recompute_plan(true);
+            self.refresh_preview_for_transforms(prev_rotation, prev_flip);
             self.refresh_overlay_from_cache();
             self.dirty = true;
         }
+    }
+
+    /// when rotation/flip changed, the cached frame is simply the wrong picture:
+    /// drop filmstrip state and fetch a fresh transformed preview right away so
+    /// the pane updates in the same beat as the settings row.
+    pub(crate) fn refresh_preview_for_transforms(
+        &mut self,
+        prev_rotation: crate::ffmpeg::plan::Rotation,
+        prev_flip: crate::ffmpeg::plan::Flip,
+    ) {
+        if prev_rotation == self.settings.rotation && prev_flip == self.settings.flip {
+            return;
+        }
+        self.filmstrip_cache.clear();
+        self.filmstrip_cells = (0..crate::media::filmstrip::FILMSTRIP_SAMPLES)
+            .map(|_| None)
+            .collect();
+        self.filmstrip_pending = None;
+        self.filmstrip_pending_since = None;
+        self.filmstrip_failed.iter_mut().for_each(|f| *f = false);
+        self.image_state = None;
+        self.request_preview_now();
+        self.dirty = true;
     }
 
     /// recomputes `plan` and `commands` and diffs argv tokens to highlight changes.
@@ -473,18 +499,37 @@ impl App {
         }
     }
 
+    /// cache key for the frame at the playhead under current transform settings.
+    fn playhead_frame_key(&self) -> FrameKey {
+        FrameKey::with_transform(
+            self.playhead,
+            self.last_preview_px_w,
+            self.settings.rotation,
+            self.settings.flip,
+        )
+    }
+
     pub fn request_preview_now(&mut self) {
         if self.meta.is_audio_only() || self.playing {
             return;
         }
-        let key = FrameKey::new(self.playhead, self.last_preview_px_w);
+        let key = self.playhead_frame_key();
         if self.frame_cache.get(key).is_some() {
             self.refresh_overlay_from_cache();
             self.dirty = true;
             return;
         }
+        let (disp_w, disp_h) =
+            crate::ffmpeg::plan::transformed_dimensions(&self.meta, self.settings.rotation);
         if let Some(worker) = self.preview_worker.as_mut() {
-            worker.request(self.playhead, self.last_preview_px_w);
+            worker.request(
+                self.playhead,
+                self.last_preview_px_w,
+                self.settings.rotation,
+                self.settings.flip,
+                disp_w,
+                disp_h,
+            );
         }
     }
 
@@ -496,12 +541,15 @@ impl App {
             return;
         };
         let accent_rgb = self.palette().preview_accent_rgb;
-        let key = FrameKey::new(self.playhead, self.last_preview_px_w);
+        let key = self.playhead_frame_key();
         let Some(raw) = self.frame_cache.get(key) else {
             return;
         };
+        // cached frames are post-transform, so the crop overlay maps in display space.
+        let (disp_w, disp_h) =
+            crate::ffmpeg::plan::transformed_dimensions(&self.meta, self.settings.rotation);
         let img = if let Some(crop) = self.settings.crop {
-            apply_crop_overlay(raw, crop, self.meta.width, self.meta.height, accent_rgb)
+            apply_crop_overlay(raw, crop, disp_w, disp_h, accent_rgb)
         } else {
             raw.clone()
         };
@@ -534,6 +582,9 @@ impl App {
         let input = self.input_path.clone();
         let ss = crate::timecode::format_ffmpeg(self.playhead);
         let crop = self.settings.crop;
+        let rotation = self.settings.rotation;
+        let flip = self.settings.flip;
+        let (disp_w, disp_h) = crate::ffmpeg::plan::transformed_dimensions(&self.meta, rotation);
         let tx = self.status_tx.clone();
         std::thread::spawn(move || {
             let mut cmd = std::process::Command::new("ffmpeg");
@@ -551,9 +602,15 @@ impl App {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
+            // a grab should look like the preview it came from: transforms, then crop.
+            let mut vf_parts = crate::ffmpeg::plan::transform_filters(rotation, flip);
             if let Some(c) = crop {
-                let c = c.even_aligned();
-                cmd.args(["-vf", &format!("crop={}:{}:{}:{}", c.w, c.h, c.x, c.y)]);
+                let c = c.clamped_to(disp_w, disp_h).even_aligned();
+                vf_parts.push(format!("crop={}:{}:{}:{}", c.w, c.h, c.x, c.y));
+            }
+            if !vf_parts.is_empty() {
+                let vf = vf_parts.join(",");
+                cmd.args(["-vf", &vf]);
             }
             let result = cmd.args(["-frames:v", "1"]).arg(&out_path).output();
             let message = match result {

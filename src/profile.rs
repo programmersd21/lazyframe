@@ -172,9 +172,18 @@ impl ExportProfile {
     }
 
     /// built-in starting points offered before any user profile exists.
+    /// resolution profiles come first after balanced: height-capped exports are
+    /// the most common "make it smaller" job, and naming them by height matches
+    /// how the resolution row in the encode tab reads (720p, 1080p, ...).
     pub fn builtins() -> Vec<ExportProfile> {
         let mut balanced = Self::base("balanced mp4");
         balanced.container = Container::Mp4;
+
+        let mut res = |name: &str, height: u32| {
+            let mut profile = Self::base(name);
+            profile.scale = Some(Scale::Height(height));
+            profile
+        };
 
         let mut small = Self::base("small (discord-size)");
         small.scale = Some(Scale::Height(720));
@@ -187,7 +196,16 @@ impl ExportProfile {
         audio.container = Container::Mp3;
         audio.audio_bitrate_kbps = 192;
 
-        vec![balanced, small, gif, audio]
+        vec![
+            balanced,
+            res("1080p", 1080),
+            res("720p", 720),
+            res("480p", 480),
+            res("2160p (4k)", 2160),
+            small,
+            gif,
+            audio,
+        ]
     }
 }
 

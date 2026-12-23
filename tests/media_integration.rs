@@ -1140,3 +1140,48 @@ fn rotation_swaps_output_dimensions_and_subtitles_pass_through() {
         "subtitle stream missing from output: {types:?}"
     );
 }
+
+#[test]
+fn preview_worker_decodes_rotated_and_plain_frames() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    use lazyframe::ffmpeg::plan::{Flip, Rotation};
+    use lazyframe::media::preview::PreviewWorker;
+
+    let dir = TestDir::new();
+    let input = dir.path("preview-rotate.mp4");
+    generate_video(&input, "320x180");
+    let mut worker = PreviewWorker::spawn(input.clone(), 320, 180);
+
+    let generation_plain = worker.request(0.0, 240, Rotation::None, Flip::None, 320, 180);
+    let plain = worker
+        .rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("plain preview frame");
+    assert_eq!(plain.generation, generation_plain);
+    assert!(
+        plain.image.width() > plain.image.height(),
+        "plain frame should stay landscape: {}x{}",
+        plain.image.width(),
+        plain.image.height()
+    );
+
+    let generation_rotated = worker.request(0.0, 240, Rotation::Cw90, Flip::None, 180, 320);
+    let rotated = worker
+        .rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("rotated preview frame");
+    assert_eq!(rotated.generation, generation_rotated);
+    assert!(
+        rotated.image.height() > rotated.image.width(),
+        "rotated frame should be portrait: {}x{}",
+        rotated.image.width(),
+        rotated.image.height()
+    );
+    assert_ne!(
+        plain.key, rotated.key,
+        "transform must be part of the cache key"
+    );
+}

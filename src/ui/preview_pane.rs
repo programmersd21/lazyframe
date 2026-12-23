@@ -63,6 +63,18 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             Style::default().fg(pal.muted),
         ));
     }
+    if app.settings.rotation != crate::ffmpeg::plan::Rotation::None
+        || app.settings.flip != crate::ffmpeg::plan::Flip::None
+    {
+        bottom_spans.push(Span::styled(
+            format!(
+                " · rot {} flip {}",
+                app.settings.rotation.label(),
+                app.settings.flip.label()
+            ),
+            Style::default().fg(pal.preview_accent),
+        ));
+    }
     if let Some(c) = app.settings.crop {
         bottom_spans.push(Span::styled(
             format!(
@@ -103,11 +115,13 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
     let max_area = inner;
 
+    let (disp_w, disp_h) =
+        crate::ffmpeg::plan::transformed_dimensions(&app.meta, app.settings.rotation);
     let (fit_rect, fw) = if let Some(picker) = app.picker.as_ref() {
         let fs = picker.font_size();
         let fw = fs.width.max(6);
         let fh = fs.height.max(12);
-        let fitted = fit_aspect_rect(max_area, app.meta.width, app.meta.height, fw, fh);
+        let fitted = fit_aspect_rect(max_area, disp_w, disp_h, fw, fh);
         (fitted, fw)
     } else {
         (max_area, 8)

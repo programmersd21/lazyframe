@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use image::DynamicImage;
 
+use crate::ffmpeg::plan::{Flip, Rotation, transform_filters};
 use crate::media::cache::FrameKey;
 use crate::timecode::format_ffmpeg;
 
@@ -55,6 +56,14 @@ pub struct PreviewRequest {
     pub generation: u64,
     pub time_sec: f64,
     pub px_w: u32,
+    /// user rotation/flip the decoded frame must already carry, so preview,
+    /// playback, and export all draw the same rotated picture.
+    pub rotation: Rotation,
+    pub flip: Flip,
+    /// dimensions after rotation (swapped for quarter turns); the decoder
+    /// scales into this space, then the crop overlay maps onto it directly.
+    pub disp_w: u32,
+    pub disp_h: u32,
 }
 
 /// decoded frame returned by the preview worker.
@@ -79,8 +88,9 @@ pub struct PreviewWorker {
 }
 
 impl PreviewWorker {
-    /// spawns the preview decoder thread for `path`.
-    pub fn spawn(path: PathBuf, src_w: u32, src_h: u32) -> Self {
+    /// spawns the preview decoder thread for `path`. source dimensions are kept
+    /// only for signature compatibility; each request carries its display dims.
+    pub fn spawn(path: PathBuf, _src_w: u32, _src_h: u32) -> Self {
         let shared = Arc::new(SharedSlot {
             pending: Mutex::new(None),
             cv: Condvar::new(),
@@ -111,10 +121,18 @@ impl PreviewWorker {
                     continue;
                 };
 
-                if let Some(image) =
-                    decode_frame(&path, req.time_sec, req.px_w, src_w, src_h, &shared_bg)
-                {
-                    let key = FrameKey::new(req.time_sec, req.px_w);
+                if let Some(image) = decode_frame(
+                    &path,
+                    req.time_sec,
+                    req.px_w,
+                    req.disp_w,
+                    req.disp_h,
+                    req.rotation,
+                    req.flip,
+                    &shared_bg,
+                ) {
+                    let key =
+                        FrameKey::with_transform(req.time_sec, req.px_w, req.rotation, req.flip);
                     let _ = tx.send(PreviewResult {
                         generation: req.generation,
                         key,
@@ -133,7 +151,15 @@ impl PreviewWorker {
     }
 
     /// submits a request, overwriting any older pending request.
-    pub fn request(&mut self, time_sec: f64, px_w: u32) -> u64 {
+    pub fn request(
+        &mut self,
+        time_sec: f64,
+        px_w: u32,
+        rotation: Rotation,
+        flip: Flip,
+        disp_w: u32,
+        disp_h: u32,
+    ) -> u64 {
         let clamped_w = px_w.clamp(MIN_PREVIEW_PX_W, MAX_PREVIEW_PX_W) & !1;
         let req_gen = self.next_gen;
         self.next_gen = self.next_gen.saturating_add(1);
@@ -142,6 +168,10 @@ impl PreviewWorker {
                 generation: req_gen,
                 time_sec: time_sec.max(0.0),
                 px_w: clamped_w,
+                rotation,
+                flip,
+                disp_w,
+                disp_h,
             });
             self.shared.cv.notify_one();
         }
@@ -173,13 +203,19 @@ fn decode_frame(
     path: &PathBuf,
     time_sec: f64,
     px_w: u32,
-    src_w: u32,
-    src_h: u32,
+    disp_w: u32,
+    disp_h: u32,
+    rotation: Rotation,
+    flip: Flip,
     shared: &SharedSlot,
 ) -> Option<DynamicImage> {
     let ss = format_ffmpeg(time_sec);
-    let (frame_w, frame_h) = preview_frame_dimensions(px_w, src_w, src_h);
-    let vf = format!("scale={frame_w}:{frame_h}");
+    let (frame_w, frame_h) = preview_frame_dimensions(px_w, disp_w, disp_h);
+    // transforms first, then scale into the rotated frame size: the cached
+    // image is the picture the user sees, crop overlay included.
+    let mut vf_parts = transform_filters(rotation, flip);
+    vf_parts.push(format!("scale={frame_w}:{frame_h}"));
+    let vf = vf_parts.join(",");
     // -ss before -i keeps scrubbing responsive without decoding from frame 0.
     let mut child = Command::new("ffmpeg")
         .args(["-hide_banner", "-v", "error", "-nostdin", "-ss", &ss, "-i"])
@@ -249,13 +285,22 @@ pub struct PlaybackStream {
 }
 
 impl PlaybackStream {
-    /// spawns `ffmpeg -re -ss <start> -i <path> -vf scale=w:h,fps=15 -f rawvideo -pix_fmt rgb24 pipe:1`.
-    pub fn spawn(path: PathBuf, start_sec: f64, src_w: u32, src_h: u32, px_w: u32) -> Self {
+    /// spawns `ffmpeg -re -ss <start> -i <path> -vf <transforms>,fps=8,scale=w:h -f rawvideo -pix_fmt rgb24 pipe:1`.
+    /// `disp_w`/`disp_h` are post-rotation dimensions so playback matches the paused preview.
+    pub fn spawn(
+        path: PathBuf,
+        start_sec: f64,
+        disp_w: u32,
+        disp_h: u32,
+        px_w: u32,
+        rotation: Rotation,
+        flip: Flip,
+    ) -> Self {
         let (tx, rx) = mpsc::sync_channel(1);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
 
-        let (w, h) = preview_frame_dimensions(px_w.min(MAX_PLAYBACK_PX_W), src_w, src_h);
+        let (w, h) = preview_frame_dimensions(px_w.min(MAX_PLAYBACK_PX_W), disp_w, disp_h);
         let frame_bytes = (w as usize) * (h as usize) * 3;
 
         let stop_bg = Arc::clone(&stop);
@@ -263,7 +308,7 @@ impl PlaybackStream {
         let spawn_gate = Arc::new((Mutex::new(false), Condvar::new()));
         let spawn_gate_bg = Arc::clone(&spawn_gate);
         let ss = format_ffmpeg(start_sec);
-        let vf = playback_filter(w, h);
+        let vf = playback_filter(w, h, rotation, flip);
 
         let worker = thread::spawn(move || {
             let Ok(mut child) = Command::new("ffmpeg")
@@ -351,8 +396,11 @@ impl PlaybackStream {
     }
 }
 
-fn playback_filter(width: u32, height: u32) -> String {
-    format!("fps=8,scale={width}:{height}")
+fn playback_filter(width: u32, height: u32, rotation: Rotation, flip: Flip) -> String {
+    let mut parts = transform_filters(rotation, flip);
+    parts.push("fps=8".into());
+    parts.push(format!("scale={width}:{height}"));
+    parts.join(",")
 }
 
 impl Drop for PlaybackStream {
@@ -381,9 +429,21 @@ impl Drop for PlaybackStream {
 #[cfg(test)]
 mod playback_tests {
     use super::playback_filter;
+    use crate::ffmpeg::plan::{Flip, Rotation};
 
     #[test]
     fn playback_reduces_frame_rate_before_scaling() {
-        assert_eq!(playback_filter(640, 360), "fps=8,scale=640:360");
+        assert_eq!(
+            playback_filter(640, 360, Rotation::None, Flip::None),
+            "fps=8,scale=640:360"
+        );
+    }
+
+    #[test]
+    fn playback_applies_transforms_before_fps_and_scale() {
+        assert_eq!(
+            playback_filter(360, 640, Rotation::Cw90, Flip::Horizontal),
+            "transpose=1,hflip,fps=8,scale=360:640"
+        );
     }
 }

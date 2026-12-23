@@ -406,13 +406,14 @@ fn more_tab_rows_drive_trim_rotation_and_loudnorm() {
     app.handle_action(Action::SettingsChange(1));
     assert_eq!(app.settings.trim_mode, TrimMode::Accurate);
 
-    app.settings_row = 1;
+    // fx layout: 0 trim mode, 1 segments, 2 rotation, 3 flip, 4 subtitles, 5 profile.
+    app.settings_row = 2;
     app.handle_action(Action::SettingsChange(1));
     assert_eq!(app.settings.rotation, Rotation::Cw90);
     app.handle_action(Action::SettingsChange(-1));
     assert_eq!(app.settings.rotation, Rotation::None);
 
-    app.settings_row = 3;
+    app.settings_row = 4;
     app.handle_action(Action::SettingsChange(1));
     assert!(!app.settings.keep_subtitles);
 
@@ -441,11 +442,20 @@ fn profile_cycle_save_duplicate_rename_delete_round_trip() {
     let mut app = fake_app();
     app.focus = Focus::Settings;
     app.settings_tab = SettingsTab::More;
-    app.settings_row = 4;
+    app.settings_row = 5;
     app.handle_action(Action::SettingsChange(1));
-    // second builtin is the discord-size one: 720p + 9.5mb target.
-    assert_eq!(app.settings.target_mb, Some(9.5));
-    assert_eq!(app.active_profile.as_deref(), Some("small (discord-size)"));
+    // first cycle from no active profile lands on the 1080p resolution builtin.
+    assert_eq!(app.settings.scale, Some(Scale::Height(1080)));
+    assert_eq!(app.active_profile.as_deref(), Some("1080p"));
+
+    // resolution builtins are all present and named by their height cap.
+    let names: Vec<String> = app.all_profiles().into_iter().map(|p| p.name).collect();
+    for expected in ["480p", "720p", "1080p", "2160p (4k)", "balanced mp4"] {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "missing builtin {expected}"
+        );
+    }
 
     app.handle_action(Action::ProfileSaveAs);
     for ch in "mine".chars() {
@@ -546,4 +556,18 @@ fn timeline_and_settings_keys_map_to_new_actions() {
     assert_eq!(settings(KeyCode::Char('P')), Some(Action::ProfileSaveAs));
     assert_eq!(settings(KeyCode::Char('W')), Some(Action::ProfileExport));
     assert_eq!(settings(KeyCode::Char('U')), Some(Action::ProfileImport));
+}
+
+#[test]
+fn frame_key_distinguishes_transforms() {
+    use lazyframe::ffmpeg::plan::{Flip, Rotation};
+    use lazyframe::media::cache::FrameKey;
+
+    let plain = FrameKey::new(1.0, 640);
+    let rotated = FrameKey::with_transform(1.0, 640, Rotation::Cw90, Flip::None);
+    let flipped = FrameKey::with_transform(1.0, 640, Rotation::None, Flip::Horizontal);
+    assert_eq!(plain.transform, 0);
+    assert_ne!(plain, rotated);
+    assert_ne!(plain, flipped);
+    assert_ne!(rotated, flipped);
 }

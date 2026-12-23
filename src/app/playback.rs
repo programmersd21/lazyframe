@@ -69,12 +69,14 @@ impl App {
         if let Some(raw) = latest_frame
             && let Some(picker) = self.picker.as_ref()
         {
+            let (disp_w, disp_h) =
+                crate::ffmpeg::plan::transformed_dimensions(&self.meta, self.settings.rotation);
             let img = if let Some(crop) = self.settings.crop {
                 apply_crop_overlay(
                     &raw,
                     crop,
-                    self.meta.width,
-                    self.meta.height,
+                    disp_w,
+                    disp_h,
                     self.palette().preview_accent_rgb,
                 )
             } else {
@@ -115,12 +117,16 @@ impl App {
     fn restart_playback_at_playhead(&mut self) {
         self.restart_audio_at(self.playhead);
         if self.can_play_video() {
+            let (disp_w, disp_h) =
+                crate::ffmpeg::plan::transformed_dimensions(&self.meta, self.settings.rotation);
             self.playback_stream = Some(crate::media::preview::PlaybackStream::spawn(
                 self.input_path.clone(),
                 self.playhead,
-                self.meta.width,
-                self.meta.height,
+                disp_w,
+                disp_h,
                 self.last_preview_px_w,
+                self.settings.rotation,
+                self.settings.flip,
             ));
         } else {
             self.playback_stream = None;

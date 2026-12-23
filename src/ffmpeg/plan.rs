@@ -272,6 +272,33 @@ impl Flip {
     }
 }
 
+/// rotation/flip filter names in application order, shared by export, preview,
+/// playback, frame grabs, and the filmstrip so every path draws the same picture.
+/// transpose=1 is 90° clockwise and transpose=2 is 90° counter-clockwise.
+pub fn transform_filters(rotation: Rotation, flip: Flip) -> Vec<String> {
+    let mut filters = Vec::new();
+    match rotation {
+        Rotation::None => {}
+        Rotation::Cw90 => filters.push("transpose=1".into()),
+        Rotation::Ccw90 => filters.push("transpose=2".into()),
+        // two flips compose to a half turn and avoid rotate=PI timing surprises in filters.
+        Rotation::Rot180 => {
+            filters.push("hflip".into());
+            filters.push("vflip".into());
+        }
+    }
+    match flip {
+        Flip::None => {}
+        Flip::Horizontal => filters.push("hflip".into()),
+        Flip::Vertical => filters.push("vflip".into()),
+        Flip::Both => {
+            filters.push("hflip".into());
+            filters.push("vflip".into());
+        }
+    }
+    filters
+}
+
 /// display dimensions after a user rotation. crop coordinates live in this
 /// post-transform space, so a quarter turn swaps the axes before clamping.
 pub fn transformed_dimensions(meta: &MediaMeta, rotation: Rotation) -> (u32, u32) {

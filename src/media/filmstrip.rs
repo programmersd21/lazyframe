@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use image::DynamicImage;
 
+use crate::ffmpeg::plan::{Flip, Rotation, transform_filters};
 use crate::timecode::format_ffmpeg;
 
 /// number of evenly spaced samples shown in the strip. eight keeps each cell
@@ -38,7 +39,7 @@ pub struct ThumbnailResult {
 }
 
 struct SharedSlot {
-    pending: Mutex<Option<(u64, usize, f64)>>,
+    pending: Mutex<Option<(u64, usize, f64, Rotation, Flip)>>,
     cv: Condvar,
     shutdown: Mutex<bool>,
 }
@@ -78,10 +79,10 @@ impl FilmstripWorker {
                     }
                     guard.take()
                 };
-                let Some((generation, index, time_sec)) = req else {
+                let Some((generation, index, time_sec, rotation, flip)) = req else {
                     continue;
                 };
-                if let Some(image) = decode_thumbnail(&path, time_sec, &shared_bg) {
+                if let Some(image) = decode_thumbnail(&path, time_sec, rotation, flip, &shared_bg) {
                     let _ = tx.send(ThumbnailResult {
                         generation,
                         index,
@@ -99,11 +100,11 @@ impl FilmstripWorker {
     }
 
     /// queues a thumbnail request, replacing any older pending one.
-    pub fn request(&mut self, index: usize, time_sec: f64) -> u64 {
+    pub fn request(&mut self, index: usize, time_sec: f64, rotation: Rotation, flip: Flip) -> u64 {
         let generation = self.next_gen;
         self.next_gen = self.next_gen.saturating_add(1);
         if let Ok(mut slot) = self.shared.pending.lock() {
-            *slot = Some((generation, index, time_sec.max(0.0)));
+            *slot = Some((generation, index, time_sec.max(0.0), rotation, flip));
             self.shared.cv.notify_one();
         }
         generation
@@ -130,9 +131,19 @@ impl Drop for FilmstripWorker {
     }
 }
 
-fn decode_thumbnail(path: &PathBuf, time_sec: f64, shared: &SharedSlot) -> Option<DynamicImage> {
+fn decode_thumbnail(
+    path: &PathBuf,
+    time_sec: f64,
+    rotation: Rotation,
+    flip: Flip,
+    shared: &SharedSlot,
+) -> Option<DynamicImage> {
     let ss = format_ffmpeg(time_sec);
-    let vf = format!("scale={FILMSTRIP_PX_W}:-2");
+    // thumbnails carry the same transforms as the preview so the strip never
+    // shows a different orientation than the frame the user is editing.
+    let mut vf_parts = transform_filters(rotation, flip);
+    vf_parts.push(format!("scale={FILMSTRIP_PX_W}:-2"));
+    let vf = vf_parts.join(",");
     let mut child = Command::new("ffmpeg")
         .args(["-hide_banner", "-v", "error", "-nostdin", "-ss", &ss, "-i"])
         .arg(path)
@@ -267,6 +278,13 @@ impl ThumbnailCache {
     /// true when no thumbnails are cached.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// drops everything; used when rotation/flip changes make cached thumbs stale.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.cur_bytes = 0;
     }
 }
 

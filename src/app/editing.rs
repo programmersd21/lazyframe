@@ -406,7 +406,8 @@ impl App {
             },
             SettingsTab::More => match self.settings_row {
                 0 => self.edit(|s| s.trim_mode = s.trim_mode.next()),
-                1 => {
+                1 => self.toggle_segment_concat(),
+                2 => {
                     self.edit(|s| {
                         s.rotation = if dir < 0 {
                             s.rotation.prev()
@@ -415,7 +416,7 @@ impl App {
                         }
                     });
                 }
-                2 => {
+                3 => {
                     self.edit(|s| {
                         s.flip = if dir < 0 {
                             s.flip.prev()
@@ -424,9 +425,8 @@ impl App {
                         }
                     });
                 }
-                3 => self.edit(|s| s.keep_subtitles = !s.keep_subtitles),
-                4 => self.cycle_profile(dir),
-                5 => self.toggle_segment_concat(),
+                4 => self.edit(|s| s.keep_subtitles = !s.keep_subtitles),
+                5 => self.cycle_profile(dir),
                 _ => {}
             },
         }
@@ -588,32 +588,7 @@ impl App {
                         false
                     }
                 }
-                1 => {
-                    if let Some(rotation) = crate::ffmpeg::plan::Rotation::parse(&lower) {
-                        self.edit(|s| s.rotation = rotation);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                2 => {
-                    if let Some(flip) = crate::ffmpeg::plan::Flip::parse(&lower) {
-                        self.edit(|s| s.flip = flip);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                3 => {
-                    if let Some(value) = parse_bool_typed(&lower) {
-                        self.edit(|s| s.keep_subtitles = value);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                4 => self.apply_profile_by_name(val),
-                5 => match lower.as_str() {
+                1 => match lower.as_str() {
                     "concat" | "join" | "one" => {
                         if !self.settings.segment_concat {
                             self.toggle_segment_concat();
@@ -628,6 +603,31 @@ impl App {
                     }
                     _ => false,
                 },
+                2 => {
+                    if let Some(rotation) = crate::ffmpeg::plan::Rotation::parse(&lower) {
+                        self.edit(|s| s.rotation = rotation);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                3 => {
+                    if let Some(flip) = crate::ffmpeg::plan::Flip::parse(&lower) {
+                        self.edit(|s| s.flip = flip);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                4 => {
+                    if let Some(value) = parse_bool_typed(&lower) {
+                        self.edit(|s| s.keep_subtitles = value);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                5 => self.apply_profile_by_name(val),
                 _ => false,
             },
         };
@@ -668,11 +668,13 @@ impl App {
         }
         self.redo_stack.clear();
         self.redo_history.clear();
+        let before = self.settings.clone();
         let (src_w, src_h) = (self.meta.width, self.meta.height);
         profile.apply_to(&mut self.settings, src_w, src_h);
         self.active_profile = Some(profile.name.clone());
         self.floor_armed = false;
         self.recompute_plan(true);
+        self.refresh_preview_for_transforms(before.rotation, before.flip);
         self.refresh_overlay_from_cache();
         self.dirty = true;
         self.set_toast(format!("profile {}", profile.name), false);

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::ffmpeg::hwaccel::Capabilities;
 use crate::ffmpeg::plan::{
-    AudioCodec, AudioPlan, Container, EncodePlan, Encoder, Flip, RateControl, Rotation, Scale,
-    VideoPlan,
+    AudioCodec, AudioPlan, Container, EncodePlan, Encoder, RateControl, Scale, VideoPlan,
+    transform_filters,
 };
 use crate::timecode::format_ffmpeg;
 
@@ -400,32 +400,8 @@ fn build_single(
     }
 }
 
-/// rotation/flip filters in application order. transpose=1 is 90° clockwise and
-/// transpose=2 is 90° counter-clockwise in ffmpeg's numbering, which i verified
-/// against testsrc rotations rather than trusting the man page order.
-fn transform_filters(rotation: Rotation, flip: Flip) -> Vec<String> {
-    let mut filters = Vec::new();
-    match rotation {
-        Rotation::None => {}
-        Rotation::Cw90 => filters.push("transpose=1".into()),
-        Rotation::Ccw90 => filters.push("transpose=2".into()),
-        // two flips compose to a half turn and avoid rotate=PI timing surprises in filters.
-        Rotation::Rot180 => {
-            filters.push("hflip".into());
-            filters.push("vflip".into());
-        }
-    }
-    match flip {
-        Flip::None => {}
-        Flip::Horizontal => filters.push("hflip".into()),
-        Flip::Vertical => filters.push("vflip".into()),
-        Flip::Both => {
-            filters.push("hflip".into());
-            filters.push("vflip".into());
-        }
-    }
-    filters
-}
+// rotation/flip filter construction lives in plan::transform_filters so the
+// export, preview, playback, and grab paths can never drift apart.
 
 /// builds the concat-demuxer command that joins already-rendered segment files.
 /// segments were encoded with identical settings, so stream copy is safe here;

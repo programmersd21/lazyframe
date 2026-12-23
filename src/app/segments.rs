@@ -302,7 +302,8 @@ impl App {
                     let failed = self.filmstrip_failed.get(idx).copied().unwrap_or(false);
                     if !failed && self.filmstrip_cache.get(idx).is_none() {
                         let time = sample_time(idx, FILMSTRIP_SAMPLES, self.meta.duration_sec);
-                        let generation = worker.request(idx, time);
+                        let generation =
+                            worker.request(idx, time, self.settings.rotation, self.settings.flip);
                         self.filmstrip_pending = Some((generation, idx));
                         self.filmstrip_pending_since = Some(Instant::now());
                         break;
