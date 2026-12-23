@@ -453,12 +453,14 @@ impl App {
                             self.should_quit = true;
                         }
                         Prompt::Overwrite(paths) => {
+                            // the prompt only appears for existing destinations, so a
+                            // confirmed yes is exactly the replace_existing case.
                             if self.settings.segments.is_empty() {
                                 if let Some(out_path) = paths.into_iter().next() {
-                                    self.spawn_render(out_path);
+                                    self.spawn_render(out_path, true);
                                 }
                             } else {
-                                self.spawn_segment_render(paths);
+                                self.spawn_segment_render(paths, true);
                             }
                         }
                     }

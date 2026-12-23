@@ -155,18 +155,24 @@ impl RenderJob {
             Vec::new(),
             passlog_dir,
             duration_sec,
+            false,
         )
     }
 
     /// multi-install variant for segment exports. every (temp, final) pair is hard-linked
     /// into place only after all commands succeed; intermediates (segment parts, concat
     /// list, their directory) are removed whether the job ends well or not.
+    ///
+    /// `replace_existing` is only true after the user confirmed an overwrite prompt. even
+    /// then the old file is removed at the last moment, after the new render is complete
+    /// and verified, so a failed render never destroys the previous output.
     pub fn spawn_outputs(
         commands: Vec<FfmpegCommand>,
         installs: Vec<(PathBuf, PathBuf)>,
         intermediates: Vec<PathBuf>,
         passlog_dir: Option<PathBuf>,
         duration_sec: f64,
+        replace_existing: bool,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -405,6 +411,11 @@ impl RenderJob {
             // hard-link installation is atomic and fails if the destination already exists,
             // avoiding the check-then-rename race that can clobber another process's file.
             for (temp, final_output) in &installs_bg {
+                if replace_existing && final_output.exists() {
+                    // the user already said yes in the prompt, and the new file is
+                    // finished and verified at this point, so the old one can go.
+                    let _ = std::fs::remove_file(final_output);
+                }
                 if let Err(e) = std::fs::hard_link(temp, final_output) {
                     cleanup_all(&temps_bg, &intermediates_bg, passlog_bg.as_deref());
                     let reason = if e.kind() == std::io::ErrorKind::AlreadyExists {

@@ -41,9 +41,9 @@ impl App {
             return;
         }
         if segments_active {
-            self.spawn_segment_render(finals);
+            self.spawn_segment_render(finals, false);
         } else if let Some(out_path) = finals.into_iter().next() {
-            self.spawn_render(out_path);
+            self.spawn_render(out_path, false);
         }
     }
 
@@ -70,7 +70,7 @@ impl App {
         )
     }
 
-    pub(super) fn spawn_segment_render(&mut self, finals: Vec<PathBuf>) {
+    pub(super) fn spawn_segment_render(&mut self, finals: Vec<PathBuf>, replace_existing: bool) {
         let ext = self.settings.container.as_str().to_string();
         let nonce = render_nonce();
         // one passlog root for the whole job; the builder namespaces each part under it.
@@ -193,11 +193,12 @@ impl App {
             export.intermediates,
             Some(passlog_dir),
             export.total_duration_sec,
+            replace_existing,
         ));
         self.dirty = true;
     }
 
-    pub(super) fn spawn_render(&mut self, final_output: PathBuf) {
+    pub(super) fn spawn_render(&mut self, final_output: PathBuf, replace_existing: bool) {
         let Ok(plan) = self.plan.clone() else {
             return;
         };
@@ -268,12 +269,13 @@ impl App {
             pass: 1,
             passes: cmds.len() as u8,
         });
-        self.render_job = Some(RenderJob::spawn(
+        self.render_job = Some(RenderJob::spawn_outputs(
             cmds,
-            temp_output,
-            final_output,
+            vec![(temp_output, final_output)],
+            Vec::new(),
             passlog_dir,
             self.settings.duration_sec(),
+            replace_existing,
         ));
         self.dirty = true;
     }

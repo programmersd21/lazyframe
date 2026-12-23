@@ -919,6 +919,7 @@ fn separate_segment_exports_render_valid_files() {
         export.intermediates,
         None,
         export.total_duration_sec,
+        false,
     );
     let event = wait_for_event(&job);
     assert!(
@@ -983,6 +984,7 @@ fn concat_export_joins_segments_into_one_valid_file() {
         export.intermediates,
         None,
         export.total_duration_sec,
+        false,
     );
     let event = wait_for_event(&job);
     assert!(matches!(event, RenderEvent::Finished { .. }), "{event:?}");
@@ -1317,6 +1319,7 @@ fn separate_segment_exports_are_not_black() {
         export.intermediates,
         None,
         export.total_duration_sec,
+        false,
     );
     let event = wait_for_event(&job);
     assert!(
@@ -1455,4 +1458,55 @@ fn single_frame_render_is_rejected_as_effectively_empty() {
     assert!(matches!(event, RenderEvent::Failed { .. }), "{event:?}");
     assert!(!output.exists());
     assert!(!temporary.exists());
+}
+
+#[test]
+fn confirmed_overwrite_replaces_existing_output() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    let dir = TestDir::new();
+    let input = dir.path("overwrite-source.mp4");
+    generate_video(&input, "320x180");
+    let temporary = dir.path("temporary.mp4");
+    let output = dir.path("existing.mp4");
+    fs::write(&output, b"old garbage").expect("create existing destination");
+
+    let make_job = |replace: bool| {
+        RenderJob::spawn_outputs(
+            vec![command(vec![
+                "ffmpeg".into(),
+                "-hide_banner".into(),
+                "-loglevel".into(),
+                "error".into(),
+                "-nostdin".into(),
+                "-y".into(),
+                "-i".into(),
+                input.to_string_lossy().into_owned(),
+                "-t".into(),
+                "0.5".into(),
+                "-c:v".into(),
+                "libx264".into(),
+                temporary.to_string_lossy().into_owned(),
+            ])],
+            vec![(temporary.clone(), output.clone())],
+            Vec::new(),
+            None,
+            0.5,
+            replace,
+        )
+    };
+
+    // unconfirmed: the old file survives and the job fails.
+    let job = make_job(false);
+    assert!(matches!(wait_for_event(&job), RenderEvent::Failed { .. }));
+    assert_eq!(fs::read(&output).ok(), Some(b"old garbage".to_vec()));
+
+    // confirmed (user pressed y): the destination is replaced with real media.
+    let job = make_job(true);
+    assert!(matches!(wait_for_event(&job), RenderEvent::Finished { .. }));
+    let rendered = probe(&output);
+    assert_eq!(rendered["streams"][0]["codec_type"], "video");
+    assert_ne!(fs::read(&output).ok(), Some(b"old garbage".to_vec()));
 }
