@@ -20,12 +20,15 @@ notable user-facing changes are recorded here. versions follow the [Semantic Ver
 
 - segment renders install outputs only after every part succeeds, and concatenated jobs clean up their part files and list file on success, failure, and cancellation alike.
 - a filmstrip sample whose decode never answers (corrupt input) no longer stalls the strip; it is marked failed for that enable instead of retrying forever.
-- rotation and flip changes now update the preview, playback, frame grabs, and filmstrip immediately (previously export-only); the preview pane shows an active-transform indicator, and the `fx` settings tab is grouped into trim / transform / tracks / profile sections like the other tabs.
+- rotation and flip changes now update the preview, playback, frame grabs, and filmstrip immediately (previously export-only); the preview pane shows an active-transform indicator, and the `fx` settings tab is grouped into trim / transform / output / profile sections like the other tabs.
+- confirmed overwrites now actually replace the destination: previously the prompt accepted `y` and the install step then failed with "output already exists". the old file is removed only after the new render is complete and verified.
+- sub-frame renders (a trim that missed every frame) are rejected before install instead of opening as a black file in players.
 
 ### verification
 
-- Linux x86_64: full `cargo test` suite passes, including new real-FFmpeg fixtures for separate and concatenated segment exports (duration and stream checks via ffprobe), accurate-vs-copy trim start frame (red/blue fixture with a single keyframe), rotation dimension swap, and subtitle passthrough into mkv.
-- `cargo fmt`, strict Clippy, and the release build are run before tagging; results are recorded on the release.
+- Linux x86_64 (Rust 1.100.1, FFmpeg/ffprobe n9.1): `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, all 109 tests, and `cargo build --release` pass.
+- real-FFmpeg fixtures cover separate and concatenated segment exports (duration and stream checks via ffprobe), accurate-vs-copy trim start frame (red/blue fixture with a single keyframe), rotation dimension swap, subtitle passthrough into mkv, non-black transformed/gif/two-pass outputs, preview rotation, and rejection of empty, single-frame, and unconfirmed-overwrite renders.
+- exported fx variants (rotation, fit/fill, two-pass, concat, 10-bit, HEVC, VFR sources) were played with VLC 3 and decoded without errors.
 - macOS and Windows runtime behaviour remains unverified beyond CI builds.
 
 ## [1.3.0] - 2026-12-23
@@ -105,3 +108,4 @@ initial release.
 [1.1.0]: https://github.com/programmersd21/lazyframe/releases/tag/v1.1.0
 [1.2.0]: https://github.com/programmersd21/lazyframe/releases/tag/v1.2.0
 [1.3.0]: https://github.com/programmersd21/lazyframe/releases/tag/v1.3.0
+[1.4.0]: https://github.com/programmersd21/lazyframe/releases/tag/v1.4.0
