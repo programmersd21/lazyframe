@@ -1,11 +1,12 @@
 // timeline pane: dimmed waveform outside [in, out], box-drawing ruler ticks, razor-thin playhead.
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Alignment, Rect};
 use ratatui::style::Style;
 use ratatui::symbols::merge::MergeStrategy;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use ratatui_image::{Resize, StatefulImage};
 
 use crate::action::Focus;
 use crate::app::App;
@@ -47,7 +48,7 @@ pub fn time_to_col(time_sec: f64, duration_sec: f64, span: usize) -> usize {
 }
 
 /// renders pane 3 (`3 timeline`).
-pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
+pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let pal = app.palette();
     let focused = app.focus == Focus::Timeline;
     let border_color = if focused {
@@ -63,7 +64,11 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         .style(Style::default().bg(pal.bg))
         .border_style(Style::default().fg(border_color))
         .title(Span::styled(
-            " 3 timeline ",
+            if app.settings.segments.is_empty() {
+                " 3 timeline ".to_string()
+            } else {
+                format!(" 3 timeline · {} segs ", app.settings.segments.len())
+            },
             Style::default().fg(if focused {
                 pal.timeline_accent
             } else {
@@ -77,6 +82,45 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
     if inner.height < 3 || inner.width < 4 {
         return;
     }
+
+    // filmstrip takes the top two rows when enabled; the text rows keep their
+    // geometry below it so waveform columns still line up with ruler columns.
+    let text_area = if app.filmstrip_enabled && inner.height >= 5 {
+        let strip = Rect::new(inner.x, inner.y, inner.width, 2);
+        let count = app.filmstrip_cells.len().max(1) as u16;
+        let cell_w = inner.width / count;
+        for (idx, cell) in app.filmstrip_cells.iter_mut().enumerate() {
+            let x = inner.x + (idx as u16) * cell_w;
+            let w = if idx + 1 == count as usize {
+                inner.width.saturating_sub((idx as u16) * cell_w)
+            } else {
+                cell_w
+            };
+            if w == 0 {
+                continue;
+            }
+            let rect = Rect::new(x, strip.y, w, strip.height);
+            match cell {
+                Some(state) => {
+                    let img = StatefulImage::default().resize(Resize::Scale(None));
+                    frame.render_stateful_widget(img, rect, state);
+                }
+                None => {
+                    frame.render_widget(
+                        Paragraph::new(Line::from(Span::styled(
+                            "…",
+                            Style::default().fg(pal.muted),
+                        )))
+                        .alignment(Alignment::Center),
+                        rect,
+                    );
+                }
+            }
+        }
+        Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2)
+    } else {
+        inner
+    };
 
     let w = inner.width.saturating_sub(2) as usize;
     let span = w.saturating_sub(1);
@@ -159,8 +203,23 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
     } else {
         "off"
     };
+    let segment_summary = if app.settings.segments.is_empty() {
+        String::new()
+    } else {
+        let total: f64 = app.settings.segments.iter().map(|r| r.duration_sec()).sum();
+        let selected = app.selected_segment.map(|i| i + 1).unwrap_or(0);
+        let mode = if app.settings.segment_concat {
+            "concat"
+        } else {
+            "separate"
+        };
+        format!(
+            " · seg {selected}/{} {total:.1}s {mode}",
+            app.settings.segments.len()
+        )
+    };
     let left_summary = format!(
-        " in {} · out {} ({:.1}s) · snap {snap}",
+        " in {} · out {} ({:.1}s) · snap {snap}{segment_summary}",
         format_precise(app.settings.start.0),
         format_precise(app.settings.end.0),
         app.settings.duration_sec(),
@@ -180,6 +239,6 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
             Line::from(ruler_spans),
             summary_line,
         ]),
-        inner,
+        text_area,
     );
 }

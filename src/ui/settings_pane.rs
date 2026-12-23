@@ -35,6 +35,14 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
     } else {
         Style::default().fg(pal.muted)
     };
+    let more_style = if app.settings_tab == SettingsTab::More {
+        Style::default()
+            .fg(pal.bg)
+            .bg(pal.settings_accent)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(pal.muted)
+    };
 
     let title = Line::from(vec![
         Span::styled(
@@ -48,6 +56,8 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         Span::styled(" encode ", enc_style),
         Span::raw(" "),
         Span::styled(" audio ", aud_style),
+        Span::raw(" "),
+        Span::styled(" fx ", more_style),
         Span::raw(" "),
     ]);
 
@@ -71,6 +81,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
     match app.settings_tab {
         SettingsTab::Encode => build_encode_rows(app, w, &mut lines),
         SettingsTab::Audio => build_audio_rows(app, w, &mut lines),
+        SettingsTab::More => build_more_rows(app, w, &mut lines),
     }
 
     frame.render_widget(Paragraph::new(lines), inner);
@@ -234,7 +245,7 @@ fn build_audio_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
         .filter(|stream| stream.kind == "audio")
         .count();
     let audio_stream_value = format!("{}", app.audio_stream.saturating_add(1));
-    let rows: [(&str, String); 6] = [
+    let rows: [(&str, String); 7] = [
         ("mute", if app.settings.mute { "yes" } else { "no" }.into()),
         ("bitrate", format!("{}k", app.settings.audio_bitrate_kbps)),
         ("gain", format!("{:+.1}db", app.settings.gain_db)),
@@ -247,6 +258,10 @@ fn build_audio_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
             } else {
                 audio_stream_value
             },
+        ),
+        (
+            "loudnorm",
+            if app.settings.loudnorm { "yes" } else { "no" }.into(),
         ),
     ];
 
@@ -266,6 +281,76 @@ fn build_audio_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
             &pal,
         ));
     }
+}
+
+fn build_more_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
+    let pal = app.palette();
+    let focused = app.focus == Focus::Settings;
+
+    let segments_val = if app.settings.segments.is_empty() {
+        "off".to_string()
+    } else if app.settings.segment_concat {
+        format!("concat · {} segs", app.settings.segments.len())
+    } else {
+        format!("separate · {} segs", app.settings.segments.len())
+    };
+    let profile_val = app
+        .active_profile
+        .clone()
+        .unwrap_or_else(|| "custom".into());
+    let subtitle_count = app
+        .meta
+        .streams
+        .iter()
+        .filter(|s| s.kind == "subtitle")
+        .count();
+    let subtitles_val = if !app.settings.keep_subtitles {
+        "off".to_string()
+    } else if subtitle_count == 0 {
+        "on · none in file".to_string()
+    } else {
+        format!("on · {subtitle_count} in file")
+    };
+
+    let rows: [(&str, String); 6] = [
+        ("trim mode", app.settings.trim_mode.label().into()),
+        ("rotation", app.settings.rotation.label().into()),
+        ("flip", app.settings.flip.label().into()),
+        ("subtitles", subtitles_val),
+        ("profile", profile_val),
+        ("segments", segments_val),
+    ];
+
+    for (idx, (label, val)) in rows.into_iter().enumerate() {
+        let selected = focused && app.settings_row == idx;
+        let display_val = if selected && app.editing {
+            format!("{}_", app.edit_buf)
+        } else {
+            val
+        };
+        out.push(format_row(
+            label,
+            &display_val,
+            width,
+            selected,
+            false,
+            &pal,
+        ));
+    }
+
+    push_divider(width, &pal, out);
+    out.push(Line::from(Span::styled(
+        "   P save · R rename · D dup · X del",
+        Style::default().fg(pal.muted),
+    )));
+    out.push(Line::from(Span::styled(
+        "   W export · U import profiles (type path)",
+        Style::default().fg(pal.muted),
+    )));
+    out.push(Line::from(Span::styled(
+        "   timeline: a add seg · ,/. pick · C concat",
+        Style::default().fg(pal.muted),
+    )));
 }
 
 fn format_row(

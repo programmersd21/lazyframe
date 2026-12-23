@@ -185,12 +185,17 @@ pub fn render_hint(frame: &mut Frame<'_>, area: Rect, app: &App) {
 
     if let Some(prompt) = &app.prompt {
         let msg = match prompt {
-            Prompt::Overwrite(p) => {
-                let name = p
-                    .file_name()
+            Prompt::Overwrite(paths) => {
+                let name = paths
+                    .first()
+                    .and_then(|p| p.file_name())
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "file".into());
-                format!(" overwrite {name}? y/n")
+                if paths.len() > 1 {
+                    format!(" overwrite {name} +{} more? y/n", paths.len() - 1)
+                } else {
+                    format!(" overwrite {name}? y/n")
+                }
             }
             Prompt::QuitDuringRender => " render running, quit? y/n".into(),
         };
@@ -225,10 +230,14 @@ pub fn render_hint(frame: &mut Frame<'_>, area: Rect, app: &App) {
             }
         }
         Focus::Settings => {
-            " 1/2/3 pane · j/k row · h/l value · n type · d size · e/a tab · v inspect · enter run · ? help"
+            " 1/2/3 pane · j/k row · h/l value · n type · d size · e/a/f tab · v inspect · enter run · ? help"
         }
         Focus::Timeline => {
-            " 1/2/3 pane · h/l scrub · [/] kf · s snap · i/o trim · v inspect · enter run · ? help"
+            if app.settings.segments.is_empty() {
+                " 1/2/3 pane · h/l scrub · i/o trim · a add seg · f filmstrip · v inspect · enter run · ? help"
+            } else {
+                " 1/2/3 pane · a/A add/update seg · ,/. pick · X remove · C concat · f filmstrip · ? help"
+            }
         }
     };
 

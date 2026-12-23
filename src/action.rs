@@ -33,6 +33,8 @@ impl Focus {
 pub enum SettingsTab {
     Encode,
     Audio,
+    /// trim mode, transforms, subtitles, profiles, and segment export mode.
+    More,
 }
 
 /// high-level commands emitted by the keymap table.
@@ -81,6 +83,22 @@ pub enum Action {
     SettingsToggleStripMeta,
     SettingsTabEncode,
     SettingsTabAudio,
+    SettingsTabMore,
+    SegmentAdd,
+    SegmentUpdateSelected,
+    SegmentRemove,
+    SegmentSelectPrev,
+    SegmentSelectNext,
+    SegmentMoveEarlier,
+    SegmentMoveLater,
+    SegmentToggleConcat,
+    FilmstripToggle,
+    ProfileSaveAs,
+    ProfileRename,
+    ProfileDuplicate,
+    ProfileDelete,
+    ProfileImport,
+    ProfileExport,
     EditChar(char),
     EditBackspace,
     EditConfirm,

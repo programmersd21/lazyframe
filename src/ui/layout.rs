@@ -19,7 +19,8 @@ pub struct PaneLayout {
 }
 
 /// splits `area` into title, workspace (with outer Margin(2, 1) and 1-cell gaps), optional cmd, and hint.
-pub fn compute_layout(area: Rect, show_cmd: bool) -> Option<PaneLayout> {
+/// the filmstrip strip needs two extra timeline rows; preview gives up the space.
+pub fn compute_layout(area: Rect, show_cmd: bool, filmstrip: bool) -> Option<PaneLayout> {
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         return None;
     }
@@ -43,7 +44,7 @@ pub fn compute_layout(area: Rect, show_cmd: bool) -> Option<PaneLayout> {
     let left_w = root.width.saturating_sub(right_w + 1);
     let right_x = root.x + left_w + 1;
 
-    let timeline_h: u16 = 5;
+    let timeline_h: u16 = if filmstrip { 7 } else { 5 };
     let preview_h = ws_h.saturating_sub(timeline_h + 1);
     let timeline_y = ws_y + preview_h + 1;
 

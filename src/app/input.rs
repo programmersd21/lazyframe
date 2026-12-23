@@ -58,6 +58,9 @@ impl App {
                         } else if (21..=29).contains(&rel_x) {
                             self.settings_tab = SettingsTab::Audio;
                             self.settings_row = 0;
+                        } else if (30..=34).contains(&rel_x) {
+                            self.settings_tab = SettingsTab::More;
+                            self.settings_row = 0;
                         }
                     } else {
                         let inner_row = row.saturating_sub(layout.settings.y + 1) as usize;
@@ -404,7 +407,15 @@ impl App {
                             }
                             self.should_quit = true;
                         }
-                        Prompt::Overwrite(out_path) => self.spawn_render(out_path),
+                        Prompt::Overwrite(paths) => {
+                            if self.settings.segments.is_empty() {
+                                if let Some(out_path) = paths.into_iter().next() {
+                                    self.spawn_render(out_path);
+                                }
+                            } else {
+                                self.spawn_segment_render(paths);
+                            }
+                        }
                     }
                 }
                 self.dirty = true;
@@ -432,6 +443,47 @@ impl App {
                 self.settings_row = 0;
                 self.dirty = true;
             }
+            Action::SettingsTabMore => {
+                self.settings_tab = SettingsTab::More;
+                self.settings_row = 0;
+                self.dirty = true;
+            }
+            Action::SegmentAdd => self.add_segment(),
+            Action::SegmentUpdateSelected => self.update_segment(),
+            Action::SegmentRemove => self.remove_segment(),
+            Action::SegmentSelectPrev => self.select_segment(-1),
+            Action::SegmentSelectNext => self.select_segment(1),
+            Action::SegmentMoveEarlier => self.move_segment(-1),
+            Action::SegmentMoveLater => self.move_segment(1),
+            Action::SegmentToggleConcat => self.toggle_segment_concat(),
+            Action::FilmstripToggle => self.toggle_filmstrip(),
+            Action::ProfileSaveAs => {
+                self.editing = true;
+                self.edit_purpose = EditPurpose::ProfileSaveName;
+                self.edit_buf.clear();
+                self.dirty = true;
+            }
+            Action::ProfileRename => {
+                self.editing = true;
+                self.edit_purpose = EditPurpose::ProfileRename;
+                // prefill so renaming is backspace-and-type instead of retyping the name.
+                self.edit_buf = self.active_profile.clone().unwrap_or_default();
+                self.dirty = true;
+            }
+            Action::ProfileDuplicate => self.duplicate_active_profile(),
+            Action::ProfileDelete => self.delete_active_profile(),
+            Action::ProfileImport => {
+                self.editing = true;
+                self.edit_purpose = EditPurpose::ProfileImportPath;
+                self.edit_buf.clear();
+                self.dirty = true;
+            }
+            Action::ProfileExport => {
+                self.editing = true;
+                self.edit_purpose = EditPurpose::ProfileExportPath;
+                self.edit_buf.clear();
+                self.dirty = true;
+            }
             Action::SettingsToggleStripMeta => {
                 self.edit(|s| s.strip_metadata = !s.strip_metadata);
             }
@@ -440,11 +492,15 @@ impl App {
             Action::SettingsChangeCoarse(dir) => self.change_setting(dir, true),
             Action::SettingsStartEdit => {
                 self.editing = true;
+                self.edit_purpose = EditPurpose::SettingsValue;
                 self.edit_buf.clear();
                 self.dirty = true;
             }
             Action::EditChar(c) => {
-                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | ':' | ' ') {
+                // '/' and '_' ride along so profile paths can be typed, not just values.
+                if c.is_ascii_alphanumeric()
+                    || matches!(c, '.' | '-' | '+' | ':' | ' ' | '/' | '_' | '~')
+                {
                     self.edit_buf.push(c);
                     self.dirty = true;
                 }
@@ -460,9 +516,17 @@ impl App {
             }
             Action::EditConfirm => {
                 let val = self.edit_buf.trim().to_string();
+                let purpose = self.edit_purpose;
                 self.editing = false;
                 self.edit_buf.clear();
-                self.apply_typed_value(&val);
+                self.edit_purpose = EditPurpose::SettingsValue;
+                match purpose {
+                    EditPurpose::SettingsValue => self.apply_typed_value(&val),
+                    EditPurpose::ProfileSaveName => self.save_profile_as(&val),
+                    EditPurpose::ProfileRename => self.rename_active_profile(&val),
+                    EditPurpose::ProfileImportPath => self.import_profiles(&val),
+                    EditPurpose::ProfileExportPath => self.export_profiles(&val),
+                }
                 self.dirty = true;
             }
         }

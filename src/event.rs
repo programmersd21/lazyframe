@@ -135,6 +135,31 @@ pub const KEYMAP_HELP: &[KeyHelp] = &[
         desc: "toggle snap, jump in/out",
     },
     KeyHelp {
+        scope: "timeline",
+        key: "a / A",
+        desc: "add segment, update selected segment",
+    },
+    KeyHelp {
+        scope: "timeline",
+        key: ", / .",
+        desc: "select previous / next segment",
+    },
+    KeyHelp {
+        scope: "timeline",
+        key: "< / >",
+        desc: "move selected segment earlier / later",
+    },
+    KeyHelp {
+        scope: "timeline",
+        key: "X / C",
+        desc: "remove selected segment, toggle concat export",
+    },
+    KeyHelp {
+        scope: "timeline",
+        key: "f",
+        desc: "toggle filmstrip thumbnails",
+    },
+    KeyHelp {
         scope: "settings",
         key: "j / k",
         desc: "move row",
@@ -161,8 +186,23 @@ pub const KEYMAP_HELP: &[KeyHelp] = &[
     },
     KeyHelp {
         scope: "settings",
-        key: "e / a",
-        desc: "encode tab, audio tab",
+        key: "e / a / f",
+        desc: "encode, audio, more tab",
+    },
+    KeyHelp {
+        scope: "settings · more",
+        key: "P / R",
+        desc: "save profile as, rename active profile",
+    },
+    KeyHelp {
+        scope: "settings · more",
+        key: "D / X",
+        desc: "duplicate profile, delete user profile",
+    },
+    KeyHelp {
+        scope: "settings · more",
+        key: "W / U",
+        desc: "export profiles to path, import profiles from path",
     },
     KeyHelp {
         scope: "mouse",
@@ -295,6 +335,15 @@ pub fn map_key(
             KeyCode::Char('L') => Some(Action::ScrubCoarse(1)),
             KeyCode::Char('s') => Some(Action::ToggleSnap),
             KeyCode::Char(' ') => Some(Action::JumpInOrOut),
+            KeyCode::Char('a') => Some(Action::SegmentAdd),
+            KeyCode::Char('A') => Some(Action::SegmentUpdateSelected),
+            KeyCode::Char('X') => Some(Action::SegmentRemove),
+            KeyCode::Char(',') => Some(Action::SegmentSelectPrev),
+            KeyCode::Char('.') => Some(Action::SegmentSelectNext),
+            KeyCode::Char('<') => Some(Action::SegmentMoveEarlier),
+            KeyCode::Char('>') => Some(Action::SegmentMoveLater),
+            KeyCode::Char('C') => Some(Action::SegmentToggleConcat),
+            KeyCode::Char('f') => Some(Action::FilmstripToggle),
             _ => None,
         },
         Focus::Settings => match key.code {
@@ -309,6 +358,13 @@ pub fn map_key(
             KeyCode::Char('m') => Some(Action::SettingsToggleStripMeta),
             KeyCode::Char('e') => Some(Action::SettingsTabEncode),
             KeyCode::Char('a') => Some(Action::SettingsTabAudio),
+            KeyCode::Char('f') => Some(Action::SettingsTabMore),
+            KeyCode::Char('P') => Some(Action::ProfileSaveAs),
+            KeyCode::Char('R') => Some(Action::ProfileRename),
+            KeyCode::Char('D') => Some(Action::ProfileDuplicate),
+            KeyCode::Char('X') => Some(Action::ProfileDelete),
+            KeyCode::Char('W') => Some(Action::ProfileExport),
+            KeyCode::Char('U') => Some(Action::ProfileImport),
             _ => None,
         },
     }

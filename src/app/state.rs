@@ -5,8 +5,20 @@ use std::sync::mpsc;
 /// confirmation prompt shown in the hint row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Prompt {
-    Overwrite(PathBuf),
+    /// one (single export) or several (separate segment exports) destinations.
+    Overwrite(Vec<PathBuf>),
     QuitDuringRender,
+}
+
+/// what the inline text editor is currently collecting. the settings-value case
+/// predates profiles; the rest exist so name/path prompts share one input path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditPurpose {
+    SettingsValue,
+    ProfileSaveName,
+    ProfileRename,
+    ProfileImportPath,
+    ProfileExportPath,
 }
 
 /// live render progress shown in the cmd row.
@@ -69,6 +81,18 @@ pub struct App {
     pub settings_row: usize,
     pub editing: bool,
     pub edit_buf: String,
+    pub edit_purpose: EditPurpose,
+    /// index into `settings.segments` loaded into start/end, if any.
+    pub selected_segment: Option<usize>,
+    /// name of the last applied profile. cleared when a manual edit diverges from it.
+    pub active_profile: Option<String>,
+    pub filmstrip_enabled: bool,
+    pub filmstrip_worker: Option<crate::media::filmstrip::FilmstripWorker>,
+    pub filmstrip_cache: crate::media::filmstrip::ThumbnailCache,
+    /// rendered thumbnail protocols per sample slot, rebuilt as results arrive.
+    pub filmstrip_cells: Vec<Option<StatefulProtocol>>,
+    /// (generation, sample index) currently being decoded, if any.
+    pub filmstrip_pending: Option<(u64, usize)>,
     pub help_open: bool,
     pub show_stderr: bool,
     pub help_scroll: usize,

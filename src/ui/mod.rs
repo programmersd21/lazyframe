@@ -32,7 +32,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
         || app.render_progress.is_some()
         || app.render_outcome.is_some()
         || app.plan.is_err();
-    let Some(layout) = compute_layout(area, show_cmd) else {
+    let Some(layout) = compute_layout(area, show_cmd, app.filmstrip_enabled) else {
         let mid_y = area.y + area.height / 2;
         let msg_area = Rect::new(area.x, mid_y, area.width, 1);
         let msg = Paragraph::new("terminal too small, need 80x24")

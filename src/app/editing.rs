@@ -221,7 +221,8 @@ impl App {
     pub fn settings_row_count(&self) -> usize {
         match self.settings_tab {
             SettingsTab::Encode => 8,
-            SettingsTab::Audio => 6,
+            SettingsTab::Audio => 7,
+            SettingsTab::More => 6,
         }
     }
 
@@ -400,6 +401,32 @@ impl App {
                         self.dirty = true;
                     }
                 }
+                6 => self.edit(|s| s.loudnorm = !s.loudnorm),
+                _ => {}
+            },
+            SettingsTab::More => match self.settings_row {
+                0 => self.edit(|s| s.trim_mode = s.trim_mode.next()),
+                1 => {
+                    self.edit(|s| {
+                        s.rotation = if dir < 0 {
+                            s.rotation.prev()
+                        } else {
+                            s.rotation.next()
+                        }
+                    });
+                }
+                2 => {
+                    self.edit(|s| {
+                        s.flip = if dir < 0 {
+                            s.flip.prev()
+                        } else {
+                            s.flip.next()
+                        }
+                    });
+                }
+                3 => self.edit(|s| s.keep_subtitles = !s.keep_subtitles),
+                4 => self.cycle_profile(dir),
+                5 => self.toggle_segment_concat(),
                 _ => {}
             },
         }
@@ -542,11 +569,265 @@ impl App {
                         false
                     }
                 }
+                6 => {
+                    if let Some(value) = parse_bool_typed(&lower) {
+                        self.edit(|s| s.loudnorm = value);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            },
+            SettingsTab::More => match self.settings_row {
+                0 => {
+                    if let Some(mode) = crate::ffmpeg::plan::TrimMode::parse(&lower) {
+                        self.edit(|s| s.trim_mode = mode);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                1 => {
+                    if let Some(rotation) = crate::ffmpeg::plan::Rotation::parse(&lower) {
+                        self.edit(|s| s.rotation = rotation);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                2 => {
+                    if let Some(flip) = crate::ffmpeg::plan::Flip::parse(&lower) {
+                        self.edit(|s| s.flip = flip);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                3 => {
+                    if let Some(value) = parse_bool_typed(&lower) {
+                        self.edit(|s| s.keep_subtitles = value);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                4 => self.apply_profile_by_name(val),
+                5 => match lower.as_str() {
+                    "concat" | "join" | "one" => {
+                        if !self.settings.segment_concat {
+                            self.toggle_segment_concat();
+                        }
+                        true
+                    }
+                    "separate" | "files" | "split" => {
+                        if self.settings.segment_concat {
+                            self.toggle_segment_concat();
+                        }
+                        true
+                    }
+                    _ => false,
+                },
                 _ => false,
             },
         };
         if !applied {
             self.set_toast(format!("invalid value `{val}`"), true);
+        }
+    }
+
+    /// builtins first, then user profiles from config. order is stable so h/l cycling
+    /// (and the pane label) stay predictable across sessions.
+    pub fn all_profiles(&self) -> Vec<crate::profile::ExportProfile> {
+        let mut all = crate::profile::ExportProfile::builtins();
+        all.extend(self.config.profiles.iter().cloned());
+        all
+    }
+
+    fn apply_profile_by_name(&mut self, name: &str) -> bool {
+        let profiles = self.all_profiles();
+        let Some(profile) = profiles
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name.trim()))
+        else {
+            return false;
+        };
+        let profile = profile.clone();
+        self.apply_profile(&profile);
+        true
+    }
+
+    fn apply_profile(&mut self, profile: &crate::profile::ExportProfile) {
+        // snapshot first so applying a profile is one undo step, like any other edit.
+        self.undo_history.push(crate::app::state::EditSnapshot {
+            settings: self.settings.clone(),
+            audio_stream: self.audio_stream,
+        });
+        if self.undo_history.len() > MAX_UNDO {
+            self.undo_history.remove(0);
+        }
+        self.redo_stack.clear();
+        self.redo_history.clear();
+        let (src_w, src_h) = (self.meta.width, self.meta.height);
+        profile.apply_to(&mut self.settings, src_w, src_h);
+        self.active_profile = Some(profile.name.clone());
+        self.floor_armed = false;
+        self.recompute_plan(true);
+        self.refresh_overlay_from_cache();
+        self.dirty = true;
+        self.set_toast(format!("profile {}", profile.name), false);
+    }
+
+    pub(super) fn cycle_profile(&mut self, dir: i32) {
+        let profiles = self.all_profiles();
+        if profiles.is_empty() {
+            return;
+        }
+        let current = self
+            .active_profile
+            .as_deref()
+            .and_then(|name| {
+                profiles
+                    .iter()
+                    .position(|p| p.name.eq_ignore_ascii_case(name))
+            })
+            .unwrap_or(0) as i32;
+        let next = (current + dir).rem_euclid(profiles.len() as i32) as usize;
+        let profile = profiles[next].clone();
+        self.apply_profile(&profile);
+    }
+
+    fn persist_profiles(&mut self, what: &str) {
+        match self.config.save_profiles() {
+            Ok(()) => self.set_toast(format!("profile {what} saved"), false),
+            Err(e) => self.set_toast(format!("could not save profiles: {e}"), true),
+        }
+    }
+
+    pub(super) fn save_profile_as(&mut self, name: &str) {
+        let profile = crate::profile::ExportProfile::from_settings(name, &self.settings);
+        if let Err(e) = profile.validate() {
+            self.set_toast(e, true);
+            return;
+        }
+        match self
+            .config
+            .profiles
+            .iter_mut()
+            .find(|p| p.name.eq_ignore_ascii_case(name.trim()))
+        {
+            Some(existing) => *existing = profile,
+            None => self.config.profiles.push(profile),
+        }
+        self.active_profile = Some(name.trim().to_string());
+        self.persist_profiles("saved");
+    }
+
+    pub(super) fn rename_active_profile(&mut self, name: &str) {
+        let Some(active) = self.active_profile.clone() else {
+            self.set_toast("no user profile active to rename", true);
+            return;
+        };
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            self.set_toast("profile name is empty", true);
+            return;
+        }
+        match self
+            .config
+            .profiles
+            .iter_mut()
+            .find(|p| p.name.eq_ignore_ascii_case(&active))
+        {
+            Some(existing) => existing.name = trimmed.to_string(),
+            None => {
+                self.set_toast("built-in profiles cannot be renamed", true);
+                return;
+            }
+        }
+        self.active_profile = Some(trimmed.to_string());
+        self.persist_profiles("renamed");
+    }
+
+    pub(super) fn duplicate_active_profile(&mut self) {
+        let Some(active) = self.active_profile.clone() else {
+            self.set_toast("apply a profile first (h/l on the profile row)", true);
+            return;
+        };
+        let profiles = self.all_profiles();
+        let Some(mut copy) = profiles
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(&active))
+            .cloned()
+        else {
+            return;
+        };
+        let base = copy.name.clone();
+        let mut candidate = format!("{base} copy");
+        let mut suffix = 2u32;
+        while self
+            .config
+            .profiles
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(&candidate))
+        {
+            candidate = format!("{base} copy {suffix}");
+            suffix += 1;
+        }
+        copy.name = candidate.clone();
+        self.config.profiles.push(copy);
+        self.active_profile = Some(candidate);
+        self.persist_profiles("duplicated");
+    }
+
+    pub(super) fn delete_active_profile(&mut self) {
+        let Some(active) = self.active_profile.clone() else {
+            self.set_toast("no user profile active to delete", true);
+            return;
+        };
+        let before = self.config.profiles.len();
+        self.config
+            .profiles
+            .retain(|p| !p.name.eq_ignore_ascii_case(&active));
+        if self.config.profiles.len() == before {
+            self.set_toast("built-in profiles cannot be deleted", true);
+            return;
+        }
+        self.active_profile = None;
+        self.persist_profiles("deleted");
+    }
+
+    pub(super) fn import_profiles(&mut self, path: &str) {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            self.set_toast("no import path given", true);
+            return;
+        }
+        match crate::profile::import_profiles_from_path(std::path::Path::new(trimmed)) {
+            Ok(imported) => {
+                let added = crate::profile::merge_imported(&mut self.config.profiles, imported);
+                if added > 0 {
+                    self.persist_profiles(&format!("imported ({added})"));
+                } else {
+                    self.set_toast("no profiles in that file", true);
+                }
+            }
+            Err(e) => self.set_toast(e.to_string(), true),
+        }
+    }
+
+    pub(super) fn export_profiles(&mut self, path: &str) {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            self.set_toast("no export path given", true);
+            return;
+        }
+        match crate::profile::export_profiles_to_path(
+            std::path::Path::new(trimmed),
+            &self.config.profiles,
+        ) {
+            Ok(()) => self.set_toast(format!("profiles exported to {trimmed}"), false),
+            Err(e) => self.set_toast(e.to_string(), true),
         }
     }
 }

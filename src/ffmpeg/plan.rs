@@ -183,6 +183,16 @@ impl Rotation {
         }
     }
 
+    /// previous rotation, the inverse of `next`.
+    pub fn prev(self) -> Self {
+        match self {
+            Rotation::None => Rotation::Ccw90,
+            Rotation::Cw90 => Rotation::None,
+            Rotation::Rot180 => Rotation::Cw90,
+            Rotation::Ccw90 => Rotation::Rot180,
+        }
+    }
+
     /// lowercase label for the settings pane.
     pub fn label(self) -> &'static str {
         match self {
@@ -227,6 +237,16 @@ impl Flip {
             Flip::Horizontal => Flip::Vertical,
             Flip::Vertical => Flip::Both,
             Flip::Both => Flip::None,
+        }
+    }
+
+    /// previous flip, the inverse of `next`.
+    pub fn prev(self) -> Self {
+        match self {
+            Flip::None => Flip::Both,
+            Flip::Horizontal => Flip::None,
+            Flip::Vertical => Flip::Horizontal,
+            Flip::Both => Flip::Vertical,
         }
     }
 

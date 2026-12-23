@@ -161,6 +161,10 @@ fn main() -> ExitCode {
             app.meta.width,
             app.meta.height,
         ));
+        // filmstrip worker starts idle; samples are only requested after `f` in the timeline.
+        app.filmstrip_worker = Some(lazyframe::media::filmstrip::FilmstripWorker::spawn(
+            cli.file.clone(),
+        ));
         app.kf_rx = Some(spawn_keyframe_scan(cli.file.clone()));
         app.request_preview_now();
     } else if !app.meta.is_audio_only() {

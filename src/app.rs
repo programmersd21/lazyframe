@@ -9,9 +9,10 @@ mod editing;
 mod input;
 mod playback;
 mod render;
+mod segments;
 mod state;
 
-pub use state::{App, Prompt, RenderOutcome, RenderProgress, Toast};
+pub use state::{App, EditPurpose, Prompt, RenderOutcome, RenderProgress, Toast};
 
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
@@ -110,6 +111,16 @@ impl App {
             settings_row: 0,
             editing: false,
             edit_buf: String::new(),
+            edit_purpose: EditPurpose::SettingsValue,
+            selected_segment: None,
+            active_profile: None,
+            filmstrip_enabled: false,
+            filmstrip_worker: None,
+            filmstrip_cache: crate::media::filmstrip::ThumbnailCache::default(),
+            filmstrip_cells: (0..crate::media::filmstrip::FILMSTRIP_SAMPLES)
+                .map(|_| None)
+                .collect(),
+            filmstrip_pending: None,
             help_open: false,
             show_stderr: false,
             help_scroll: 0,
@@ -204,6 +215,9 @@ impl App {
         if self.settings != before {
             self.floor_armed = false;
             self.settings.allow_floor_bitrate = false;
+            // a manual tweak means the working settings no longer match the applied
+            // profile; claiming otherwise in the pane would just confuse people.
+            self.active_profile = None;
             self.undo_history.push(state::EditSnapshot {
                 settings: before.clone(),
                 audio_stream: self.audio_stream,
@@ -234,11 +248,24 @@ impl App {
                 passlog_prefix: None,
                 caps: &self.caps,
             };
-            self.commands = crate::ffmpeg::args::build_commands_with_audio_stream(
-                plan,
-                &spec,
-                self.audio_stream,
-            );
+            self.commands = if self.settings.segments.is_empty() {
+                crate::ffmpeg::args::build_commands_with_audio_stream(
+                    plan,
+                    &spec,
+                    self.audio_stream,
+                )
+            } else {
+                // display must show the real job: every segment command, in export order.
+                // paths here are the destination names; the render itself writes temps
+                // beside them and installs on success, exactly like the inspector shows.
+                self.segment_display_commands(&out_path).unwrap_or_else(|| {
+                    crate::ffmpeg::args::build_commands_with_audio_stream(
+                        plan,
+                        &spec,
+                        self.audio_stream,
+                    )
+                })
+            };
             let display_argv = self
                 .commands
                 .last()
@@ -368,6 +395,8 @@ impl App {
             self.waveform_rx = None;
             self.dirty = true;
         }
+
+        self.tick_filmstrip();
 
         if let Some(at) = self.pending_preview_at
             && now >= at

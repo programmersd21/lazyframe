@@ -336,3 +336,230 @@ fn set_preview_px_width_caps_at_max_even_width() {
 
     assert_eq!(preview_pixel_width(200, 10), MAX_PREVIEW_PX_W);
 }
+
+#[test]
+fn segment_add_select_update_remove_and_overlap_rejection() {
+    use lazyframe::ffmpeg::plan::{TimeRange, TimestampSec};
+
+    let mut app = fake_app();
+    app.focus = Focus::Timeline;
+    app.settings.start = TimestampSec(10.0);
+    app.settings.end = TimestampSec(20.0);
+    app.handle_action(Action::SegmentAdd);
+    assert_eq!(app.settings.segments.len(), 1);
+    assert_eq!(app.selected_segment, Some(0));
+
+    app.settings.start = TimestampSec(30.0);
+    app.settings.end = TimestampSec(40.0);
+    app.handle_action(Action::SegmentAdd);
+    assert_eq!(app.settings.segments.len(), 2);
+    assert_eq!(app.selected_segment, Some(1));
+
+    // selecting the first segment loads its bounds into the primary trim.
+    app.handle_action(Action::SegmentSelectPrev);
+    assert_eq!(app.selected_segment, Some(0));
+    assert_eq!(app.settings.start.0, 10.0);
+    assert_eq!(app.settings.end.0, 20.0);
+
+    // edits via i/o stay unstaged until A writes them into the segment.
+    app.settings.start = TimestampSec(12.0);
+    app.settings.end = TimestampSec(18.0);
+    app.handle_action(Action::SegmentUpdateSelected);
+    assert_eq!(
+        app.settings.segments[0],
+        TimeRange::new(12.0, 18.0).expect("range")
+    );
+
+    // overlap with the second segment (30–40) is rejected and reported.
+    app.settings.start = TimestampSec(35.0);
+    app.settings.end = TimestampSec(45.0);
+    app.handle_action(Action::SegmentUpdateSelected);
+    assert_eq!(
+        app.settings.segments[0],
+        TimeRange::new(12.0, 18.0).expect("range")
+    );
+    assert!(app.toast.as_ref().is_some_and(|t| t.is_error));
+
+    app.handle_action(Action::SegmentRemove);
+    assert_eq!(app.settings.segments.len(), 1);
+    app.handle_action(Action::Undo);
+    assert_eq!(app.settings.segments.len(), 2);
+
+    // reorder: move selected (index 0 after undo? selection is app state) later.
+    app.selected_segment = Some(0);
+    app.handle_action(Action::SegmentMoveLater);
+    assert_eq!(app.selected_segment, Some(1));
+    assert_eq!(app.settings.segments[1].start_sec(), 12.0);
+}
+
+#[test]
+fn more_tab_rows_drive_trim_rotation_and_loudnorm() {
+    use lazyframe::action::SettingsTab;
+    use lazyframe::ffmpeg::plan::{Rotation, TrimMode};
+
+    let mut app = fake_app();
+    app.focus = Focus::Settings;
+    app.settings_tab = SettingsTab::More;
+    assert_eq!(app.settings_row_count(), 6);
+
+    app.settings_row = 0;
+    app.handle_action(Action::SettingsChange(1));
+    assert_eq!(app.settings.trim_mode, TrimMode::Accurate);
+
+    app.settings_row = 1;
+    app.handle_action(Action::SettingsChange(1));
+    assert_eq!(app.settings.rotation, Rotation::Cw90);
+    app.handle_action(Action::SettingsChange(-1));
+    assert_eq!(app.settings.rotation, Rotation::None);
+
+    app.settings_row = 3;
+    app.handle_action(Action::SettingsChange(1));
+    assert!(!app.settings.keep_subtitles);
+
+    app.settings_tab = SettingsTab::Audio;
+    assert_eq!(app.settings_row_count(), 7);
+    app.settings_row = 6;
+    app.handle_action(Action::SettingsChange(1));
+    assert!(app.settings.loudnorm);
+}
+
+#[test]
+fn profile_cycle_save_duplicate_rename_delete_round_trip() {
+    use lazyframe::action::SettingsTab;
+
+    // keep profile persistence inside a temp config home for this test.
+    let root = std::env::temp_dir().join(format!(
+        "lazyframe-profile-app-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create config home");
+    // SAFETY: this test binary does not read XDG_CONFIG_HOME from other threads
+    // concurrently; the only consumer is save_profiles below on this thread.
+    unsafe {
+        std::env::set_var("XDG_CONFIG_HOME", &root);
+    }
+
+    let mut app = fake_app();
+    app.focus = Focus::Settings;
+    app.settings_tab = SettingsTab::More;
+    app.settings_row = 4;
+    app.handle_action(Action::SettingsChange(1));
+    // second builtin is the discord-size one: 720p + 9.5mb target.
+    assert_eq!(app.settings.target_mb, Some(9.5));
+    assert_eq!(app.active_profile.as_deref(), Some("small (discord-size)"));
+
+    app.handle_action(Action::ProfileSaveAs);
+    for ch in "mine".chars() {
+        app.handle_action(Action::EditChar(ch));
+    }
+    app.handle_action(Action::EditConfirm);
+    assert_eq!(app.config.profiles.len(), 1);
+    assert_eq!(app.config.profiles[0].name, "mine");
+    assert_eq!(app.active_profile.as_deref(), Some("mine"));
+
+    app.handle_action(Action::ProfileDuplicate);
+    assert_eq!(app.config.profiles.len(), 2);
+    assert_eq!(app.active_profile.as_deref(), Some("mine copy"));
+
+    app.handle_action(Action::ProfileRename);
+    for _ in 0..20 {
+        app.handle_action(Action::EditBackspace);
+    }
+    for ch in "renamed".chars() {
+        app.handle_action(Action::EditChar(ch));
+    }
+    app.handle_action(Action::EditConfirm);
+    assert_eq!(app.active_profile.as_deref(), Some("renamed"));
+
+    app.handle_action(Action::ProfileDelete);
+    assert_eq!(app.config.profiles.len(), 1);
+    assert_eq!(app.config.profiles[0].name, "mine");
+    assert!(app.active_profile.is_none());
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn filmstrip_toggle_without_picker_reports_error() {
+    let mut app = fake_app();
+    app.handle_action(Action::FilmstripToggle);
+    assert!(!app.filmstrip_enabled);
+    assert!(app
+        .toast
+        .as_ref()
+        .is_some_and(|t| t.is_error && t.text.contains("image preview")));
+}
+
+#[test]
+fn timeline_and_settings_keys_map_to_new_actions() {
+    use lazyframe::event::map_key;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let timeline = |code| {
+        map_key(
+            KeyEvent::new(code, KeyModifiers::NONE),
+            Focus::Timeline,
+            false,
+            false,
+            false,
+            false,
+            false,
+        )
+    };
+    assert_eq!(timeline(KeyCode::Char('a')), Some(Action::SegmentAdd));
+    assert_eq!(
+        timeline(KeyCode::Char('A')),
+        Some(Action::SegmentUpdateSelected)
+    );
+    assert_eq!(timeline(KeyCode::Char('X')), Some(Action::SegmentRemove));
+    assert_eq!(
+        timeline(KeyCode::Char(',')),
+        Some(Action::SegmentSelectPrev)
+    );
+    assert_eq!(
+        timeline(KeyCode::Char('.')),
+        Some(Action::SegmentSelectNext)
+    );
+    assert_eq!(
+        timeline(KeyCode::Char('<')),
+        Some(Action::SegmentMoveEarlier)
+    );
+    assert_eq!(
+        timeline(KeyCode::Char('>')),
+        Some(Action::SegmentMoveLater)
+    );
+    assert_eq!(
+        timeline(KeyCode::Char('C')),
+        Some(Action::SegmentToggleConcat)
+    );
+    assert_eq!(timeline(KeyCode::Char('f')), Some(Action::FilmstripToggle));
+
+    let settings = |code| {
+        map_key(
+            KeyEvent::new(code, KeyModifiers::NONE),
+            Focus::Settings,
+            false,
+            false,
+            false,
+            false,
+            false,
+        )
+    };
+    assert_eq!(
+        settings(KeyCode::Char('f')),
+        Some(Action::SettingsTabMore)
+    );
+    assert_eq!(
+        settings(KeyCode::Char('P')),
+        Some(Action::ProfileSaveAs)
+    );
+    assert_eq!(
+        settings(KeyCode::Char('W')),
+        Some(Action::ProfileExport)
+    );
+    assert_eq!(
+        settings(KeyCode::Char('U')),
+        Some(Action::ProfileImport)
+    );
+}

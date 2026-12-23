@@ -29,13 +29,172 @@ impl App {
             self.settings.allow_floor_bitrate = true;
             self.recompute_plan(false);
         }
-        let out_path = self.resolve_output_path();
-        if self.config.confirm_overwrite && out_path.exists() {
-            self.prompt = Some(Prompt::Overwrite(out_path));
+        let segments_active = !self.settings.segments.is_empty();
+        let finals = if segments_active {
+            self.segment_final_outputs()
+        } else {
+            vec![self.resolve_output_path()]
+        };
+        if self.config.confirm_overwrite && finals.iter().any(|p| p.exists()) {
+            self.prompt = Some(Prompt::Overwrite(finals));
             self.dirty = true;
             return;
         }
-        self.spawn_render(out_path);
+        if segments_active {
+            self.spawn_segment_render(finals);
+        } else if let Some(out_path) = finals.into_iter().next() {
+            self.spawn_render(out_path);
+        }
+    }
+
+    /// destination files for a segment export: one joined file in concat mode,
+    /// otherwise one `*_partNN` file per segment beside the usual output directory.
+    fn segment_final_outputs(&self) -> Vec<PathBuf> {
+        if self.settings.segment_concat {
+            return vec![self.resolve_output_path()];
+        }
+        let base_dir = if !self.config.output_dir.is_empty() {
+            PathBuf::from(&self.config.output_dir)
+        } else {
+            self.input_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."))
+        };
+        crate::ffmpeg::segments::segment_final_paths(
+            &self.input_path,
+            &base_dir,
+            self.settings.container.as_str(),
+            self.settings.segments.len(),
+        )
+    }
+
+    pub(super) fn spawn_segment_render(&mut self, finals: Vec<PathBuf>) {
+        let ext = self.settings.container.as_str().to_string();
+        let nonce = render_nonce();
+        // one passlog root for the whole job; the builder namespaces each part under it.
+        let passlog_dir =
+            std::env::temp_dir().join(format!("lazyframe-2pass-{}-{nonce}", std::process::id()));
+        if let Err(error) = std::fs::create_dir(&passlog_dir) {
+            self.set_toast(
+                format!("cannot create two-pass work directory: {error}"),
+                true,
+            );
+            return;
+        }
+        let parent = finals[0]
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let stem = finals[0]
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "out".into());
+
+        let export = if self.settings.segment_concat {
+            let parts_dir = parent.join(format!(
+                ".{stem}.lazyframe-parts-{}-{nonce}",
+                std::process::id()
+            ));
+            if let Err(error) = std::fs::create_dir_all(&parts_dir) {
+                let _ = std::fs::remove_dir_all(&passlog_dir);
+                self.set_toast(
+                    format!("cannot create segment work directory: {error}"),
+                    true,
+                );
+                return;
+            }
+            let parts: Vec<PathBuf> = (0..self.settings.segments.len())
+                .map(|i| parts_dir.join(format!("part{i:02}.{ext}")))
+                .collect();
+            let list_path = parts_dir.join("concat.txt");
+            if let Err(error) = std::fs::write(
+                &list_path,
+                crate::ffmpeg::segments::concat_list_contents(&parts),
+            ) {
+                let _ = std::fs::remove_dir_all(&parts_dir);
+                let _ = std::fs::remove_dir_all(&passlog_dir);
+                self.set_toast(format!("cannot write concat list: {error}"), true);
+                return;
+            }
+            let final_temp = parent.join(format!(
+                ".{stem}.lazyframe-{}-{nonce}.part.{ext}",
+                std::process::id()
+            ));
+            crate::ffmpeg::segments::build_concat_export(
+                &self.settings,
+                &self.meta,
+                &self.caps,
+                self.audio_stream,
+                &self.input_path,
+                &parts_dir,
+                &ext,
+                &list_path,
+                &final_temp,
+                &finals[0],
+                Some(&passlog_dir),
+            )
+        } else {
+            let pairs: Vec<(PathBuf, PathBuf)> = finals
+                .iter()
+                .enumerate()
+                .map(|(i, final_path)| {
+                    let parent = final_path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| PathBuf::from("."));
+                    let fst = final_path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "part".into());
+                    let temp = parent.join(format!(
+                        ".{fst}.lazyframe-{}-{nonce}.part{i}.{ext}",
+                        std::process::id()
+                    ));
+                    (temp, final_path.clone())
+                })
+                .collect();
+            crate::ffmpeg::segments::build_separate_export(
+                &self.settings,
+                &self.meta,
+                &self.caps,
+                self.audio_stream,
+                &self.input_path,
+                &pairs,
+                Some(&passlog_dir),
+            )
+        };
+
+        let export = match export {
+            Ok(export) => export,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&passlog_dir);
+                self.set_toast(error.to_string(), true);
+                return;
+            }
+        };
+        let passes = export.commands.len() as u8;
+        self.render_outcome = None;
+        self.render_progress = Some(RenderProgress {
+            fraction: 0.0,
+            speed: None,
+            fps: None,
+            size_bytes: None,
+            eta_secs: None,
+            pass: 1,
+            passes,
+        });
+        self.render_job = Some(RenderJob::spawn_outputs(
+            export.commands,
+            export.installs,
+            export.intermediates,
+            Some(passlog_dir),
+            export.total_duration_sec,
+        ));
+        self.dirty = true;
     }
 
     pub(super) fn spawn_render(&mut self, final_output: PathBuf) {
