@@ -58,7 +58,8 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         Span::styled(" audio ", aud_style),
         Span::raw(" "),
         Span::styled(" fx ", more_style),
-        Span::raw(" "),
+        // trailing room so the fx chip does not sit flush against the top-right corner.
+        Span::raw("  "),
     ]);
 
     let block = Block::default()
