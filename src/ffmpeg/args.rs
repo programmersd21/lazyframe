@@ -431,25 +431,26 @@ fn transform_filters(rotation: Rotation, flip: Flip) -> Vec<String> {
 /// segments were encoded with identical settings, so stream copy is safe here;
 /// `-safe 0` is required because part paths are absolute and live outside the cwd.
 pub fn build_concat_command(list_path: &Path, output: &Path, weight: f64) -> FfmpegCommand {
-    let mut argv: Vec<String> = Vec::with_capacity(14);
-    argv.push("ffmpeg".into());
-    argv.push("-hide_banner".into());
-    argv.push("-nostdin".into());
-    argv.push("-y".into());
-    argv.push("-progress".into());
-    argv.push("pipe:1".into());
-    argv.push("-nostats".into());
-    argv.push("-f".into());
-    argv.push("concat".into());
-    argv.push("-safe".into());
-    argv.push("0".into());
-    argv.push("-i".into());
-    argv.push(list_path.to_string_lossy().into_owned());
-    argv.push("-c".into());
-    argv.push("copy".into());
-    argv.push("-avoid_negative_ts".into());
-    argv.push("make_zero".into());
-    argv.push(output.to_string_lossy().into_owned());
+    let argv: Vec<String> = vec![
+        "ffmpeg".into(),
+        "-hide_banner".into(),
+        "-nostdin".into(),
+        "-y".into(),
+        "-progress".into(),
+        "pipe:1".into(),
+        "-nostats".into(),
+        "-f".into(),
+        "concat".into(),
+        "-safe".into(),
+        "0".into(),
+        "-i".into(),
+        list_path.to_string_lossy().into_owned(),
+        "-c".into(),
+        "copy".into(),
+        "-avoid_negative_ts".into(),
+        "make_zero".into(),
+        output.to_string_lossy().into_owned(),
+    ];
     FfmpegCommand {
         argv,
         label: "concat segments".into(),

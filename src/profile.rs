@@ -308,7 +308,7 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create test dir");
+        assert!(std::fs::create_dir_all(&dir).is_ok());
         dir
     }
 
@@ -317,9 +317,9 @@ mod tests {
         let dir = temp_dir("round-trip");
         let path = dir.join("profiles.toml");
         let profiles: Vec<ExportProfile> = ExportProfile::builtins().into_iter().take(2).collect();
-        export_profiles_to_path(&path, &profiles).expect("export");
-        let imported = import_profiles_from_path(&path).expect("import");
-        assert_eq!(imported, profiles);
+        assert!(export_profiles_to_path(&path, &profiles).is_ok());
+        let imported = import_profiles_from_path(&path);
+        assert_eq!(imported.ok(), Some(profiles));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -327,7 +327,7 @@ mod tests {
     fn malformed_import_is_rejected_whole() {
         let dir = temp_dir("malformed");
         let path = dir.join("profiles.toml");
-        std::fs::write(&path, "not = [valid").expect("write bad file");
+        assert!(std::fs::write(&path, "not = [valid").is_ok());
         assert!(import_profiles_from_path(&path).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -357,8 +357,7 @@ mod tests {
         settings.end = TimestampSec(9.0);
         profile.apply_to(&mut settings, 1280, 720);
         assert_eq!(settings.start, TimestampSec(3.0));
-        let crop = settings.crop.expect("crop");
-        assert!(crop.x + crop.w <= 1280);
-        assert!(crop.y + crop.h <= 720);
+        let crop = settings.crop;
+        assert!(crop.is_some_and(|c| c.x + c.w <= 1280 && c.y + c.h <= 720));
     }
 }
