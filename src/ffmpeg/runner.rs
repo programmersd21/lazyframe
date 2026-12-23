@@ -439,32 +439,57 @@ impl RenderJob {
                         Ok(path) => backup = Some(path),
                         Err(e) => {
                             install_error = Some((
-                                format!("failed to pin existing output: {e}"),
+                                format!(
+                                    "failed to pin existing output: {}",
+                                    describe_link_error(&e)
+                                ),
                                 vec![e.to_string()],
                             ));
                             break;
                         }
                     }
                 }
-                if let Err(e) = install_output(temp, final_output, backup.is_some()) {
-                    // the destination may be gone (windows remove+link fallback);
-                    // restore the pinned copy right away before reporting.
-                    let mut detail = vec![e.to_string()];
-                    if let Some(backup) = &backup {
-                        if final_output.exists() {
-                            // destination still holds the original content; the
-                            // backup is a redundant second name.
-                            let _ = std::fs::remove_file(backup);
-                        } else if let Err(restore) = std::fs::rename(backup, final_output) {
-                            detail.push(format!(
-                                "could not restore previous output {} (kept at {}): {restore}",
-                                final_output.display(),
-                                backup.display()
-                            ));
+                if let Err(failure) = install_output(temp, final_output, backup.is_some()) {
+                    // never decide by `exists()` what happened to the destination: a
+                    // foreign file may have appeared there. InstallFailure says exactly
+                    // whether our original is still in place or only in the backup.
+                    let (e, detail) = match failure {
+                        InstallFailure::Untouched(e) => {
+                            if let Some(backup) = &backup {
+                                // destination untouched: the pin is a redundant second name.
+                                let _ = std::fs::remove_file(backup);
+                            }
+                            (e, Vec::new())
                         }
-                    }
-                    install_error =
-                        Some((format!("failed to move output into place: {e}"), detail));
+                        InstallFailure::DestinationRemoved(e) => {
+                            let mut detail = Vec::new();
+                            if let Some(backup) = &backup {
+                                // hard_link for the restore: it refuses an existing path, so
+                                // a file another process just created is never clobbered.
+                                match std::fs::hard_link(backup, final_output) {
+                                    Ok(()) => {
+                                        let _ = std::fs::remove_file(backup);
+                                    }
+                                    Err(restore) => detail.push(format!(
+                                        "could not restore previous output {} (kept at {}): {restore}",
+                                        final_output.display(),
+                                        backup.display()
+                                    )),
+                                }
+                            }
+                            (e, detail)
+                        }
+                    };
+                    let reason = format!(
+                        "failed to move output into place: {}",
+                        describe_link_error(&e)
+                    );
+                    let reason = if detail.is_empty() {
+                        reason
+                    } else {
+                        format!("{reason}; {}", detail.join("; "))
+                    };
+                    install_error = Some((reason, detail));
                     break;
                 }
                 installed.push(InstalledOutput {
@@ -670,9 +695,20 @@ fn reserve_backup(final_output: &Path) -> std::io::Result<PathBuf> {
 /// which is atomic and refuses to clobber. with one, unix rename replaces the
 /// destination atomically; windows rename refuses an existing target, so it falls
 /// back to remove-then-link there (the old file is pinned in a backup by then).
-fn install_output(temp: &Path, final_output: &Path, replacing: bool) -> std::io::Result<()> {
+enum InstallFailure {
+    /// the destination still holds its original content, so any backup is redundant.
+    Untouched(std::io::Error),
+    /// the windows fallback removed the destination before failing. the original
+    /// only exists in the backup now, and whatever sits at the path (if anything)
+    /// is not ours to touch.
+    DestinationRemoved(std::io::Error),
+}
+
+fn install_output(temp: &Path, final_output: &Path, replacing: bool) -> Result<(), InstallFailure> {
+    use InstallFailure::{DestinationRemoved, Untouched};
     if !replacing {
-        return std::fs::hard_link(temp, final_output);
+        // hard_link is atomic and never modifies an existing destination.
+        return std::fs::hard_link(temp, final_output).map_err(Untouched);
     }
     match std::fs::rename(temp, final_output) {
         Ok(()) => Ok(()),
@@ -683,10 +719,12 @@ fn install_output(temp: &Path, final_output: &Path, replacing: bool) -> std::io:
                     std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
                 ) =>
         {
-            std::fs::remove_file(final_output)?;
-            std::fs::hard_link(temp, final_output)
+            if let Err(remove_error) = std::fs::remove_file(final_output) {
+                return Err(Untouched(remove_error));
+            }
+            std::fs::hard_link(temp, final_output).map_err(DestinationRemoved)
         }
-        Err(e) => Err(e),
+        Err(e) => Err(Untouched(e)),
     }
 }
 
@@ -701,15 +739,24 @@ fn rollback_installs(installed: &[InstalledOutput]) -> Vec<String> {
                 "could not remove partially installed {}: {e}",
                 item.final_output.display()
             ));
+            // our file is still there; restoring now would fight it. the backup stays.
+            continue;
         }
-        if let Some(backup) = &item.backup
-            && let Err(e) = std::fs::rename(backup, &item.final_output)
-        {
-            errors.push(format!(
+        let Some(backup) = &item.backup else {
+            continue;
+        };
+        // restore with hard_link, not rename: if another process grabbed the path
+        // in the meantime, rename would silently replace its file, while link
+        // refuses and leaves the backup intact for a proper error message.
+        match std::fs::hard_link(backup, &item.final_output) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(backup);
+            }
+            Err(e) => errors.push(format!(
                 "could not restore previous output {} (kept at {}): {e}",
                 item.final_output.display(),
                 backup.display()
-            ));
+            )),
         }
     }
     errors
@@ -737,6 +784,18 @@ fn cleanup_intermediates(paths: &[PathBuf], passlog_dir: Option<&Path>) {
         && dir.exists()
     {
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// lazyframe installs outputs with hard links, so a filesystem without link
+/// support is a real (if rare) failure mode worth naming instead of a bare errno.
+#[cfg_attr(not(test), allow(dead_code))]
+fn describe_link_error(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported => format!(
+            "{e} (this filesystem may not support hard links, which lazyframe needs to install outputs safely)"
+        ),
+        _ => e.to_string(),
     }
 }
 
@@ -815,15 +874,10 @@ mod install_tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.contains("could not restore previous output"))
+                .any(|e| e.contains("could not remove partially installed")),
+            "{errors:?}"
         );
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.contains(&backup.to_string_lossy().into_owned())),
-            "the message must name where the old output still lives: {errors:?}"
-        );
-        assert!(backup.exists(), "failed restore must preserve the backup");
+        assert!(backup.exists(), "failed rollback must preserve the backup");
         assert_eq!(std::fs::read(&backup).ok(), Some(b"precious".to_vec()));
         let _ = std::fs::remove_dir_all(root);
     }
@@ -835,9 +889,24 @@ mod install_tests {
         let final_output = root.join("clip.mp4");
         assert!(std::fs::write(&temp, b"new").is_ok());
         assert!(std::fs::write(&final_output, b"old").is_ok());
-        assert!(install_output(&temp, &final_output, false).is_err());
+        assert!(matches!(
+            install_output(&temp, &final_output, false),
+            Err(super::InstallFailure::Untouched(_))
+        ));
         assert_eq!(std::fs::read(&final_output).ok(), Some(b"old".to_vec()));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn link_errors_name_the_filesystem_limitation() {
+        use super::describe_link_error;
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(describe_link_error(&denied).contains("may not support hard links"));
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(
+            describe_link_error(&missing),
+            std::io::Error::from(std::io::ErrorKind::NotFound).to_string()
+        );
     }
 
     #[test]
