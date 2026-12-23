@@ -683,3 +683,56 @@ fn segment_exports_drive_the_planned_command_list() {
             .is_some_and(|c| c.label.contains("concat"))
     );
 }
+
+#[test]
+fn fx_tab_mouse_hits_the_right_rows_for_subtitles_and_profile() {
+    use lazyframe::action::SettingsTab;
+    use lazyframe::ui::layout::PaneLayout;
+    use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    let mut app = fake_app();
+    app.focus = Focus::Settings;
+    app.settings_tab = SettingsTab::More;
+    let settings = Rect::new(10, 2, 34, 18);
+    app.last_layout = Some(PaneLayout {
+        title: Rect::new(0, 0, 80, 1),
+        // keep the other panes narrow: clicks on the settings pane must not
+        // land inside an overlapping fake rect.
+        preview: Rect::new(0, 3, 8, 10),
+        timeline: Rect::new(0, 14, 8, 5),
+        settings,
+        cmd: Some(Rect::new(0, 20, 80, 1)),
+        hint: Rect::new(0, 21, 80, 1),
+    });
+    let click = |row: u16| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 20,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+
+    // sections: trim header 0, two rows, divider, transform header 4, three rows,
+    // divider, output header 8, aspect 9, subtitles 10, divider, profile header 12, profile 13.
+    let subtitles_row = settings.y + 1 + 10;
+    app.handle_mouse(click(subtitles_row));
+    assert_eq!(app.settings_row, 5, "first click selects the subtitles row");
+    let before = app.settings.keep_subtitles;
+    app.handle_mouse(click(subtitles_row));
+    assert_eq!(
+        app.settings.keep_subtitles, !before,
+        "second click toggles it"
+    );
+
+    let profile_row = settings.y + 1 + 13;
+    app.handle_mouse(click(profile_row));
+    assert_eq!(app.settings_row, 6);
+    app.handle_mouse(click(profile_row));
+    assert!(app.profile_picker_open, "second click opens the picker");
+
+    // a click inside the picker must never apply a profile blindly.
+    let active = app.active_profile.clone();
+    app.handle_mouse(click(10));
+    assert!(!app.profile_picker_open);
+    assert_eq!(app.active_profile, active);
+}

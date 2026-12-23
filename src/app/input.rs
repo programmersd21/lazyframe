@@ -8,9 +8,11 @@ impl App {
             return;
         }
         if self.profile_picker_open {
+            // without mapping clicks to list rows, a stray click must never apply a
+            // profile the pointer was not on: click dismisses, keys and wheel act.
             match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
-                    self.handle_action(Action::ProfilePickerApply)
+                    self.handle_action(Action::ProfilePickerClose)
                 }
                 MouseEventKind::ScrollUp => self.handle_action(Action::ProfilePickerMove(-1)),
                 MouseEventKind::ScrollDown => self.handle_action(Action::ProfilePickerMove(1)),
@@ -63,13 +65,15 @@ impl App {
                     // clicking the encode/audio labels on the top border switches tabs.
                     if row == layout.settings.y {
                         let rel_x = col.saturating_sub(layout.settings.x);
-                        if (12..=20).contains(&rel_x) {
+                        // title starts one column in from the pane's left corner:
+                        // " 2 settings  encode  audio  fx "
+                        if (15..=21).contains(&rel_x) {
                             self.settings_tab = SettingsTab::Encode;
                             self.settings_row = 0;
-                        } else if (21..=29).contains(&rel_x) {
+                        } else if (23..=28).contains(&rel_x) {
                             self.settings_tab = SettingsTab::Audio;
                             self.settings_row = 0;
-                        } else if (29..=33).contains(&rel_x) {
+                        } else if (30..=32).contains(&rel_x) {
                             self.settings_tab = SettingsTab::More;
                             self.settings_row = 0;
                         }
@@ -103,12 +107,19 @@ impl App {
                                 5 => Some(2),
                                 6 => Some(3),
                                 9 => Some(4),
-                                12 => Some(5),
+                                10 => Some(5),
+                                13 => Some(6),
                                 _ => None,
                             };
                             if let Some(r) = mapped {
                                 if self.settings_row == r {
-                                    self.handle_action(Action::SettingsChange(1));
+                                    if r == 6 {
+                                        // a second click on the profile row opens the
+                                        // picker instead of silently cycling past names.
+                                        self.handle_action(Action::ProfilePickerOpen);
+                                    } else {
+                                        self.handle_action(Action::SettingsChange(1));
+                                    }
                                 } else {
                                     self.settings_row = r;
                                 }

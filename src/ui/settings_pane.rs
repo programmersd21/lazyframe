@@ -53,13 +53,14 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
                 pal.muted
             }),
         ),
-        Span::styled(" encode ", enc_style),
-        Span::raw(" "),
-        Span::styled(" audio ", aud_style),
-        Span::raw(" "),
-        Span::styled(" fx ", more_style),
-        // trailing room so the fx chip does not sit flush against the top-right corner.
+        // tight chips with plain gaps instead of padded chips: the padded form
+        // pushed "fx" flush into the top-right corner on a 34-column pane.
+        Span::styled("encode", enc_style),
         Span::raw("  "),
+        Span::styled("audio", aud_style),
+        Span::raw("  "),
+        Span::styled("fx", more_style),
+        Span::raw(" "),
     ]);
 
     let block = Block::default()
