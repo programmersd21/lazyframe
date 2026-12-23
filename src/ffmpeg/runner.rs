@@ -408,13 +408,14 @@ impl RenderJob {
 
             // install outputs transactionally. every destination is either fully
             // replaced or left exactly as it was:
-            // 1. any existing destination is renamed to a sibling backup (never deleted),
-            // 2. the new file is hard-linked into place,
-            // 3. on any failure, new links are removed and backups renamed back.
-            // the old output therefore survives a failed link, and a partial
+            // 1. an existing destination is pinned under a sibling backup name by
+            //    hard-linking it there. hard_link is atomic and fails on an existing
+            //    name, so the reservation has no check-then-act race,
+            // 2. the new file is installed over the destination,
+            // 3. on any failure, installed files are removed and backups restored.
+            // the old output therefore survives a failed install, and a partial
             // multi-output install rolls back instead of leaving a mixed set.
-            let mut backups: Vec<(PathBuf, PathBuf)> = Vec::new();
-            let mut created: Vec<PathBuf> = Vec::new();
+            let mut installed: Vec<InstalledOutput> = Vec::new();
             let mut install_error: Option<(String, Vec<String>)> = None;
 
             for (temp, final_output) in &installs_bg {
@@ -425,6 +426,7 @@ impl RenderJob {
                     ));
                     break;
                 }
+                let mut backup = None;
                 if final_output.exists() {
                     if !replace_existing {
                         install_error = Some((
@@ -433,28 +435,46 @@ impl RenderJob {
                         ));
                         break;
                     }
-                    let backup = backup_path(final_output);
-                    if let Err(e) = std::fs::rename(final_output, &backup) {
-                        install_error = Some((
-                            format!("failed to move existing output aside: {e}"),
-                            vec![e.to_string()],
-                        ));
-                        break;
+                    match reserve_backup(final_output) {
+                        Ok(path) => backup = Some(path),
+                        Err(e) => {
+                            install_error = Some((
+                                format!("failed to pin existing output: {e}"),
+                                vec![e.to_string()],
+                            ));
+                            break;
+                        }
                     }
-                    backups.push((backup, final_output.clone()));
                 }
-                if let Err(e) = std::fs::hard_link(temp, final_output) {
-                    install_error = Some((
-                        format!("failed to move output into place: {e}"),
-                        vec![e.to_string()],
-                    ));
+                if let Err(e) = install_output(temp, final_output, backup.is_some()) {
+                    // the destination may be gone (windows remove+link fallback);
+                    // restore the pinned copy right away before reporting.
+                    let mut detail = vec![e.to_string()];
+                    if let Some(backup) = &backup {
+                        if final_output.exists() {
+                            // destination still holds the original content; the
+                            // backup is a redundant second name.
+                            let _ = std::fs::remove_file(backup);
+                        } else if let Err(restore) = std::fs::rename(backup, final_output) {
+                            detail.push(format!(
+                                "could not restore previous output {} (kept at {}): {restore}",
+                                final_output.display(),
+                                backup.display()
+                            ));
+                        }
+                    }
+                    install_error =
+                        Some((format!("failed to move output into place: {e}"), detail));
                     break;
                 }
-                created.push(final_output.clone());
+                installed.push(InstalledOutput {
+                    final_output: final_output.clone(),
+                    backup,
+                });
             }
 
             if let Some((reason, mut stderr_tail)) = install_error {
-                let rollback_errors = rollback_installs(&created, &backups);
+                let rollback_errors = rollback_installs(&installed);
                 // a failed rollback is not a footnote: the user's previous file may
                 // still exist under a backup name, so say where and keep it there.
                 let reason = if rollback_errors.is_empty() {
@@ -477,8 +497,10 @@ impl RenderJob {
 
             // installation succeeded; from here cleanup problems must not turn the
             // result into a failure the ui would show next to an installed file.
-            for (backup, _) in &backups {
-                let _ = std::fs::remove_file(backup);
+            for item in &installed {
+                if let Some(backup) = &item.backup {
+                    let _ = std::fs::remove_file(backup);
+                }
             }
             for temp in &temps_bg {
                 let _ = std::fs::remove_file(temp);
@@ -604,11 +626,19 @@ fn verify_media_output(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// hidden sibling name used to hold a destination while its replacement installs.
-/// a process-wide counter plus the pid makes collisions with a crashed earlier
-/// run's leftover backup practically impossible, and the existence check closes
-/// the remaining gap without ever renaming onto (and clobbering) an old backup.
-fn backup_path(final_output: &Path) -> PathBuf {
+/// one destination that has been installed, with the backup name pinning the
+/// file it replaced (if any) until the whole job is known to have succeeded.
+struct InstalledOutput {
+    final_output: PathBuf,
+    backup: Option<PathBuf>,
+}
+
+/// pins an existing destination under a hidden sibling name by hard-linking it
+/// there. hard_link is atomic and refuses an existing name, so two processes (or
+/// a crashed earlier run's leftover) can never end up sharing a backup path: the
+/// loop simply moves to the next nonce on a collision. the destination itself is
+/// untouched, so there is no window where the old output does not exist.
+fn reserve_backup(final_output: &Path) -> std::io::Result<PathBuf> {
     static BACKUP_NONCE: AtomicU64 = AtomicU64::new(0);
     let name = final_output
         .file_name()
@@ -618,36 +648,66 @@ fn backup_path(final_output: &Path) -> PathBuf {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    loop {
+    for _ in 0..128 {
         let nonce = BACKUP_NONCE.fetch_add(1, Ordering::Relaxed);
         let candidate = parent.join(format!(
             ".{name}.lazyframe-backup-{}-{nonce}",
             std::process::id()
         ));
-        if !candidate.exists() {
-            return candidate;
+        match std::fs::hard_link(final_output, &candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
         }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not find a free backup name",
+    ))
+}
+
+/// installs `temp` at `final_output`. without a replacement this is a hard link,
+/// which is atomic and refuses to clobber. with one, unix rename replaces the
+/// destination atomically; windows rename refuses an existing target, so it falls
+/// back to remove-then-link there (the old file is pinned in a backup by then).
+fn install_output(temp: &Path, final_output: &Path, replacing: bool) -> std::io::Result<()> {
+    if !replacing {
+        return std::fs::hard_link(temp, final_output);
+    }
+    match std::fs::rename(temp, final_output) {
+        Ok(()) => Ok(()),
+        Err(e)
+            if cfg!(windows)
+                && matches!(
+                    e.kind(),
+                    std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
+                ) =>
+        {
+            std::fs::remove_file(final_output)?;
+            std::fs::hard_link(temp, final_output)
+        }
+        Err(e) => Err(e),
     }
 }
 
 /// undoes a failed install, newest first. returns one message per operation that
 /// could not be undone; an unrestorable backup is left on disk on purpose so the
 /// user's previous output is never deleted just because restoring it failed.
-fn rollback_installs(created: &[PathBuf], backups: &[(PathBuf, PathBuf)]) -> Vec<String> {
+fn rollback_installs(installed: &[InstalledOutput]) -> Vec<String> {
     let mut errors = Vec::new();
-    for path in created.iter().rev() {
-        if let Err(e) = std::fs::remove_file(path) {
+    for item in installed.iter().rev() {
+        if let Err(e) = std::fs::remove_file(&item.final_output) {
             errors.push(format!(
                 "could not remove partially installed {}: {e}",
-                path.display()
+                item.final_output.display()
             ));
         }
-    }
-    for (backup, final_output) in backups.iter().rev() {
-        if let Err(e) = std::fs::rename(backup, final_output) {
+        if let Some(backup) = &item.backup
+            && let Err(e) = std::fs::rename(backup, &item.final_output)
+        {
             errors.push(format!(
                 "could not restore previous output {} (kept at {}): {e}",
-                final_output.display(),
+                item.final_output.display(),
                 backup.display()
             ));
         }
@@ -682,7 +742,7 @@ fn cleanup_intermediates(paths: &[PathBuf], passlog_dir: Option<&Path>) {
 
 #[cfg(test)]
 mod install_tests {
-    use super::{backup_path, rollback_installs};
+    use super::{InstalledOutput, install_output, reserve_backup, rollback_installs};
     use std::path::PathBuf;
 
     fn temp_root(tag: &str) -> PathBuf {
@@ -696,43 +756,27 @@ mod install_tests {
     }
 
     #[test]
-    fn backup_paths_never_collide_with_existing_files() {
+    fn backup_reservation_is_exclusive_even_with_leftovers() {
         let root = temp_root("backup-collision");
         let final_output = root.join("clip.mp4");
-        let first = backup_path(&final_output);
-        assert!(std::fs::write(&first, b"stale backup from a crashed run").is_ok());
-        let second = backup_path(&final_output);
-        assert_ne!(first, second, "must step over an existing backup");
-        assert!(!second.exists());
+        assert!(std::fs::write(&final_output, b"the real output").is_ok());
+        let first = reserve_backup(&final_output);
+        assert!(first.is_ok());
+        let first = first.unwrap_or_default();
+        // the reservation already created the name, so the next call must skip it.
+        let second = reserve_backup(&final_output);
+        assert!(second.is_ok());
+        let second = second.unwrap_or_default();
+        assert_ne!(first, second, "must step over a reserved backup");
         assert_eq!(second.parent(), final_output.parent());
         assert!(second.file_name().is_some_and(|n| {
             n.to_string_lossy()
                 .starts_with(".clip.mp4.lazyframe-backup-")
         }));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn rollback_reports_unrestorable_backup_and_keeps_it() {
-        let root = temp_root("rollback-failure");
-        let final_output = root.join("clip.mp4");
-        let backup = root.join(".clip.mp4.lazyframe-backup-test");
-        assert!(std::fs::write(&backup, b"precious old output").is_ok());
-        // a non-empty directory at the destination makes the restore rename fail.
-        assert!(std::fs::create_dir_all(final_output.join("blocker")).is_ok());
-
-        let errors = rollback_installs(&[], &[(backup.clone(), final_output.clone())]);
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(errors[0].contains("could not restore previous output"));
-        assert!(
-            errors[0].contains(&backup.to_string_lossy().into_owned()),
-            "the message must name where the old output still lives: {}",
-            errors[0]
-        );
-        assert!(backup.exists(), "failed restore must preserve the backup");
+        // the destination itself is untouched by the reservation.
         assert_eq!(
-            std::fs::read(&backup).ok(),
-            Some(b"precious old output".to_vec())
+            std::fs::read(&final_output).ok(),
+            Some(b"the real output".to_vec())
         );
         let _ = std::fs::remove_dir_all(root);
     }
@@ -742,18 +786,69 @@ mod install_tests {
         let root = temp_root("rollback-ok");
         let final_output = root.join("clip.mp4");
         let backup = root.join(".clip.mp4.lazyframe-backup-ok");
-        let created = root.join("other.mp4");
         assert!(std::fs::write(&backup, b"old").is_ok());
-        assert!(std::fs::write(&created, b"new").is_ok());
         assert!(std::fs::write(&final_output, b"new").is_ok());
 
-        let errors = rollback_installs(
-            std::slice::from_ref(&created),
-            &[(backup, final_output.clone())],
-        );
+        let errors = rollback_installs(&[InstalledOutput {
+            final_output: final_output.clone(),
+            backup: Some(backup),
+        }]);
         assert!(errors.is_empty(), "{errors:?}");
-        assert!(!created.exists());
         assert_eq!(std::fs::read(&final_output).ok(), Some(b"old".to_vec()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rollback_reports_failure_to_restore_and_preserves_backup() {
+        let root = temp_root("rollback-restore-fails");
+        let final_output = root.join("clip.mp4");
+        let backup = root.join(".clip.mp4.lazyframe-backup-keep");
+        assert!(std::fs::write(&backup, b"precious").is_ok());
+        // installing a directory where the file must go makes both removals fail.
+        assert!(std::fs::create_dir_all(final_output.join("child")).is_ok());
+
+        let errors = rollback_installs(&[InstalledOutput {
+            final_output: final_output.clone(),
+            backup: Some(backup.clone()),
+        }]);
+        assert!(!errors.is_empty(), "rollback failures must be reported");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("could not restore previous output"))
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains(&backup.to_string_lossy().into_owned())),
+            "the message must name where the old output still lives: {errors:?}"
+        );
+        assert!(backup.exists(), "failed restore must preserve the backup");
+        assert_eq!(std::fs::read(&backup).ok(), Some(b"precious".to_vec()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn install_output_refuses_to_clobber_without_a_replacement() {
+        let root = temp_root("no-clobber");
+        let temp = root.join("new.part");
+        let final_output = root.join("clip.mp4");
+        assert!(std::fs::write(&temp, b"new").is_ok());
+        assert!(std::fs::write(&final_output, b"old").is_ok());
+        assert!(install_output(&temp, &final_output, false).is_err());
+        assert_eq!(std::fs::read(&final_output).ok(), Some(b"old".to_vec()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn install_output_replaces_atomically_when_asked() {
+        let root = temp_root("replace");
+        let temp = root.join("new.part");
+        let final_output = root.join("clip.mp4");
+        assert!(std::fs::write(&temp, b"new").is_ok());
+        assert!(std::fs::write(&final_output, b"old").is_ok());
+        assert!(install_output(&temp, &final_output, true).is_ok());
+        assert_eq!(std::fs::read(&final_output).ok(), Some(b"new".to_vec()));
         let _ = std::fs::remove_dir_all(root);
     }
 }
