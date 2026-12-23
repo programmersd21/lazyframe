@@ -7,6 +7,17 @@ impl App {
         if self.editing || self.prompt.is_some() {
             return;
         }
+        if self.profile_picker_open {
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    self.handle_action(Action::ProfilePickerApply)
+                }
+                MouseEventKind::ScrollUp => self.handle_action(Action::ProfilePickerMove(-1)),
+                MouseEventKind::ScrollDown => self.handle_action(Action::ProfilePickerMove(1)),
+                _ => {}
+            }
+            return;
+        }
         if self.help_open || self.show_stderr || self.command_open {
             match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
@@ -505,6 +516,39 @@ impl App {
                 self.editing = true;
                 self.edit_purpose = EditPurpose::ProfileExportPath;
                 self.edit_buf.clear();
+                self.dirty = true;
+            }
+            Action::ProfilePickerOpen => {
+                let profiles = self.all_profiles();
+                self.profile_picker_sel = self
+                    .active_profile
+                    .as_deref()
+                    .and_then(|name| {
+                        profiles
+                            .iter()
+                            .position(|p| p.name.eq_ignore_ascii_case(name))
+                    })
+                    .unwrap_or(0);
+                self.profile_picker_open = true;
+                self.dirty = true;
+            }
+            Action::ProfilePickerMove(delta) => {
+                let len = self.all_profiles().len();
+                if len > 0 {
+                    self.profile_picker_sel =
+                        (self.profile_picker_sel as i32 + delta).rem_euclid(len as i32) as usize;
+                    self.dirty = true;
+                }
+            }
+            Action::ProfilePickerApply => {
+                if let Some(profile) = self.all_profiles().get(self.profile_picker_sel).cloned() {
+                    self.apply_profile(&profile);
+                }
+                self.profile_picker_open = false;
+                self.dirty = true;
+            }
+            Action::ProfilePickerClose => {
+                self.profile_picker_open = false;
                 self.dirty = true;
             }
             Action::SettingsToggleStripMeta => {

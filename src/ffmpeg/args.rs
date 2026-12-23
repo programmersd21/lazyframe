@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::ffmpeg::hwaccel::Capabilities;
 use crate::ffmpeg::plan::{
-    AudioCodec, AudioPlan, Container, EncodePlan, Encoder, RateControl, Scale, VideoPlan,
-    transform_filters,
+    AspectMode, AudioCodec, AudioPlan, Container, EncodePlan, Encoder, RateControl, Scale,
+    VideoPlan, transform_filters,
 };
 use crate::timecode::format_ffmpeg;
 
@@ -234,7 +234,22 @@ fn build_single(
                     // -2 keeps the free axis even so yuv420p encoders never reject the frame.
                     Scale::Width(w) => vf.push(format!("scale={w}:-2")),
                     Scale::Height(h) => vf.push(format!("scale=-2:{h}")),
-                    Scale::Exact(w, h) => vf.push(format!("scale={w}:{h}")),
+                    // an exact box never stretches: fit letterboxes, fill center-crops.
+                    // force_divisible_by=2 keeps yuv420p chroma happy on both paths.
+                    Scale::Exact(w, h) => match plan.aspect_mode {
+                        AspectMode::Fit => {
+                            vf.push(format!(
+                                "scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2"
+                            ));
+                            vf.push(format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black"));
+                        }
+                        AspectMode::Fill => {
+                            vf.push(format!(
+                                "scale={w}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2"
+                            ));
+                            vf.push(format!("crop={w}:{h}"));
+                        }
+                    },
                 }
             }
             if let Some(f) = fps {

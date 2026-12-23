@@ -400,20 +400,33 @@ fn more_tab_rows_drive_trim_rotation_and_loudnorm() {
     let mut app = fake_app();
     app.focus = Focus::Settings;
     app.settings_tab = SettingsTab::More;
-    assert_eq!(app.settings_row_count(), 6);
+    assert_eq!(app.settings_row_count(), 7);
 
     app.settings_row = 0;
     app.handle_action(Action::SettingsChange(1));
     assert_eq!(app.settings.trim_mode, TrimMode::Accurate);
 
-    // fx layout: 0 trim mode, 1 segments, 2 rotation, 3 flip, 4 subtitles, 5 profile.
+    // fx layout: 0 trim mode, 1 segments, 2 rotation, 3 flip, 4 aspect, 5 subtitles, 6 profile.
     app.settings_row = 2;
     app.handle_action(Action::SettingsChange(1));
     assert_eq!(app.settings.rotation, Rotation::Cw90);
     app.handle_action(Action::SettingsChange(-1));
     assert_eq!(app.settings.rotation, Rotation::None);
 
+    // aspect is a two-state cycle at row 4; subtitles moved to 5.
     app.settings_row = 4;
+    app.handle_action(Action::SettingsChange(1));
+    assert_eq!(
+        app.settings.aspect_mode,
+        lazyframe::ffmpeg::plan::AspectMode::Fill
+    );
+    app.handle_action(Action::SettingsChange(1));
+    assert_eq!(
+        app.settings.aspect_mode,
+        lazyframe::ffmpeg::plan::AspectMode::Fit
+    );
+
+    app.settings_row = 5;
     app.handle_action(Action::SettingsChange(1));
     assert!(!app.settings.keep_subtitles);
 
@@ -442,15 +455,15 @@ fn profile_cycle_save_duplicate_rename_delete_round_trip() {
     let mut app = fake_app();
     app.focus = Focus::Settings;
     app.settings_tab = SettingsTab::More;
-    app.settings_row = 5;
+    app.settings_row = 6;
     app.handle_action(Action::SettingsChange(1));
-    // first cycle from no active profile lands on the 1080p resolution builtin.
-    assert_eq!(app.settings.scale, Some(Scale::Height(1080)));
-    assert_eq!(app.active_profile.as_deref(), Some("1080p"));
+    // first cycle from no active profile lands on the first builtin, youtube.
+    assert_eq!(app.settings.scale, Some(Scale::Exact(1920, 1080)));
+    assert_eq!(app.active_profile.as_deref(), Some("youtube"));
 
     // resolution builtins are all present and named by their height cap.
     let names: Vec<String> = app.all_profiles().into_iter().map(|p| p.name).collect();
-    for expected in ["480p", "720p", "1080p", "2160p (4k)", "balanced mp4"] {
+    for expected in ["480p", "720p", "1080p", "2160p (4k source)", "balanced mp4"] {
         assert!(
             names.iter().any(|n| n == expected),
             "missing builtin {expected}"
@@ -489,6 +502,81 @@ fn profile_cycle_save_duplicate_rename_delete_round_trip() {
 }
 
 #[test]
+fn profile_picker_opens_moves_applies_and_closes() {
+    let mut app = fake_app();
+    app.handle_action(Action::ProfilePickerOpen);
+    assert!(app.profile_picker_open);
+    // starts at the active profile, or the first one.
+    assert_eq!(app.profile_picker_sel, 0);
+
+    app.handle_action(Action::ProfilePickerMove(1));
+    assert_eq!(app.profile_picker_sel, 1);
+    // wraps at the edges instead of sticking.
+    app.handle_action(Action::ProfilePickerMove(-5));
+    let count = app.all_profiles().len();
+    assert_eq!(
+        app.profile_picker_sel,
+        (1 - 5i32).rem_euclid(count as i32) as usize
+    );
+
+    let target = app.all_profiles()[app.profile_picker_sel].clone();
+    app.handle_action(Action::ProfilePickerApply);
+    assert!(!app.profile_picker_open);
+    assert_eq!(app.active_profile.as_deref(), Some(target.name.as_str()));
+
+    app.handle_action(Action::ProfilePickerOpen);
+    app.handle_action(Action::ProfilePickerClose);
+    assert!(!app.profile_picker_open);
+}
+
+#[test]
+fn every_platform_profile_names_a_real_target() {
+    let app = fake_app();
+    let profiles = app.all_profiles();
+    for expected in [
+        "youtube",
+        "youtube shorts",
+        "instagram reels",
+        "instagram stories",
+        "instagram feed",
+        "tiktok",
+        "facebook reels",
+        "linkedin",
+        "x / twitter",
+        "discord",
+    ] {
+        assert!(
+            profiles.iter().any(|p| p.name == expected),
+            "missing platform profile {expected}"
+        );
+    }
+    // vertical targets crop, landscape targets letterbox - never stretch.
+    let shorts = profiles
+        .iter()
+        .find(|p| p.name == "youtube shorts")
+        .expect("shorts");
+    assert_eq!(
+        shorts.aspect_mode,
+        lazyframe::ffmpeg::plan::AspectMode::Fill
+    );
+    let youtube = profiles
+        .iter()
+        .find(|p| p.name == "youtube")
+        .expect("youtube");
+    assert_eq!(
+        youtube.aspect_mode,
+        lazyframe::ffmpeg::plan::AspectMode::Fit
+    );
+    for profile in &profiles {
+        assert!(
+            profile.validate().is_ok(),
+            "invalid builtin: {}",
+            profile.name
+        );
+    }
+}
+
+#[test]
 fn filmstrip_toggle_without_picker_reports_error() {
     let mut app = fake_app();
     app.handle_action(Action::FilmstripToggle);
@@ -510,10 +598,7 @@ fn timeline_and_settings_keys_map_to_new_actions() {
             KeyEvent::new(code, KeyModifiers::NONE),
             Focus::Timeline,
             false,
-            false,
-            false,
-            false,
-            false,
+            lazyframe::event::ModalState::default(),
         )
     };
     assert_eq!(timeline(KeyCode::Char('a')), Some(Action::SegmentAdd));
@@ -546,10 +631,7 @@ fn timeline_and_settings_keys_map_to_new_actions() {
             KeyEvent::new(code, KeyModifiers::NONE),
             Focus::Settings,
             false,
-            false,
-            false,
-            false,
-            false,
+            lazyframe::event::ModalState::default(),
         )
     };
     assert_eq!(settings(KeyCode::Char('f')), Some(Action::SettingsTabMore));

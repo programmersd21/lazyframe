@@ -173,10 +173,10 @@ fn command_overlay_keys_copy_scroll_and_dismiss() {
             KeyEvent::new(code, KeyModifiers::NONE),
             Focus::Preview,
             false,
-            false,
-            false,
-            true,
-            false,
+            lazyframe::event::ModalState {
+                command_open: true,
+                ..Default::default()
+            },
         )
     };
     assert_eq!(map(KeyCode::Char('y')), Some(Action::CopyCmd));
@@ -237,7 +237,8 @@ fn fx_tab_renders_grouped_sections_at_minimum_size() {
         "transform",
         "rotation",
         "flip",
-        "tracks",
+        "output",
+        "aspect",
         "subtitles",
         "profile",
     ] {
@@ -256,4 +257,19 @@ fn preview_pane_shows_active_transform_indicator() {
     term.draw(|f| ui::draw(f, &mut app)).expect("draw");
     let text = buffer_text(&term);
     assert!(text.contains("rot 90° cw"), "{text}");
+}
+
+#[test]
+fn profile_picker_renders_list_and_detail_at_minimum_size() {
+    let mut app = fake_app();
+    app.profile_picker_open = true;
+    app.profile_picker_sel = 1;
+    let backend = TestBackend::new(80, 24);
+    let mut term = Terminal::new(backend).expect("term");
+    term.draw(|f| ui::draw(f, &mut app)).expect("draw");
+    let text = buffer_text(&term);
+    assert!(text.contains("profiles"), "{text}");
+    assert!(text.contains("enter apply"), "{text}");
+    assert!(text.contains("youtube"), "{text}");
+    assert!(text.contains("▸"), "{text}");
 }

@@ -58,6 +58,7 @@ fn base_settings() -> Settings {
         flip: lazyframe::ffmpeg::plan::Flip::None,
         keep_subtitles: true,
         loudnorm: false,
+        aspect_mode: lazyframe::ffmpeg::plan::AspectMode::Fit,
     }
 }
 
@@ -394,4 +395,72 @@ fn time_range_validation_and_overlap_rules() {
     assert!(!a.overlaps(touching));
     let inside = TimeRange::new(2.0, 3.0).expect("range");
     assert!(a.overlaps(inside));
+}
+
+#[test]
+fn exact_scale_never_stretches_fit_pads_and_fill_crops() {
+    use lazyframe::ffmpeg::plan::AspectMode;
+
+    let mut s = base_settings();
+    s.scale = Some(Scale::Exact(1080, 1920));
+    s.aspect_mode = AspectMode::Fit;
+    let plan = resolve_plan(&s, &sample_meta(), &Capabilities::default()).expect("plan");
+    // landscape source into a vertical box: the mismatch is explained up front.
+    assert!(
+        plan.note.as_deref().unwrap_or("").contains("aspect")
+            && plan.note.as_deref().unwrap_or("").contains("(bars)"),
+        "{:?}",
+        plan.note
+    );
+    let cmds = render_argv(&s, &sample_meta());
+    let vf = cmds[0]
+        .windows(2)
+        .find(|w| w[0] == "-vf")
+        .map(|w| w[1].clone())
+        .expect("-vf");
+    assert!(vf.contains("force_original_aspect_ratio=decrease"), "{vf}");
+    assert!(vf.contains("pad=1080:1920"), "{vf}");
+    assert!(!vf.contains("force_original_aspect_ratio=increase"), "{vf}");
+
+    s.aspect_mode = AspectMode::Fill;
+    let plan = resolve_plan(&s, &sample_meta(), &Capabilities::default()).expect("plan");
+    assert!(plan.note.as_deref().unwrap_or("").contains("(crop)"));
+    let cmds = render_argv(&s, &sample_meta());
+    let vf = cmds[0]
+        .windows(2)
+        .find(|w| w[0] == "-vf")
+        .map(|w| w[1].clone())
+        .expect("-vf");
+    assert!(vf.contains("force_original_aspect_ratio=increase"), "{vf}");
+    assert!(vf.contains("crop=1080:1920"), "{vf}");
+
+    // a target bigger than the source warns about upscaling, never silently.
+    s.scale = Some(Scale::Exact(3840, 2160));
+    s.aspect_mode = AspectMode::Fit;
+    let plan = resolve_plan(&s, &sample_meta(), &Capabilities::default()).expect("plan");
+    assert!(
+        plan.note
+            .as_deref()
+            .unwrap_or("")
+            .contains("upscales beyond source"),
+        "{:?}",
+        plan.note
+    );
+}
+
+#[test]
+fn export_profiles_apply_their_aspect_policy() {
+    use lazyframe::profile::ExportProfile;
+
+    let shorts = ExportProfile::builtins()
+        .into_iter()
+        .find(|p| p.name == "youtube shorts")
+        .expect("shorts profile");
+    let mut settings = base_settings();
+    shorts.apply_to(&mut settings, 1920, 1080);
+    assert_eq!(settings.scale, Some(Scale::Exact(1080, 1920)));
+    assert_eq!(
+        settings.aspect_mode,
+        lazyframe::ffmpeg::plan::AspectMode::Fill
+    );
 }

@@ -104,12 +104,14 @@ fn grouped_help() -> Vec<(&'static str, Vec<&'static KeyHelp>)> {
 }
 
 fn scope_accent(scope: &str, pal: &Palette) -> Color {
+    // sub-scopes like "settings · fx" must inherit their parent color, otherwise
+    // they fall through to plain fg and look like a different kind of heading.
     match scope {
         "global" => pal.ok,
-        "preview" => pal.preview_accent,
-        "timeline" => pal.timeline_accent,
-        "settings" => pal.settings_accent,
-        "mouse" => pal.reencode,
+        s if s.starts_with("preview") => pal.preview_accent,
+        s if s.starts_with("timeline") => pal.timeline_accent,
+        s if s.starts_with("settings") => pal.settings_accent,
+        s if s.starts_with("mouse") => pal.reencode,
         _ => pal.fg,
     }
 }
@@ -235,6 +237,128 @@ fn wrap_command_text(text: &str, width: u16) -> Vec<Line<'static>> {
         lines.push(Line::from(current));
     }
     lines
+}
+
+/// one-line summary of what a profile will do to the picture, shown beside its name.
+fn profile_tag(profile: &crate::profile::ExportProfile) -> String {
+    use crate::ffmpeg::plan::Scale;
+    match profile.scale {
+        Some(Scale::Exact(w, h)) => format!("{w}×{h}"),
+        Some(Scale::Height(h)) => format!("{h}p"),
+        Some(Scale::Width(w)) => format!("{w}w"),
+        None => match profile.target_mb {
+            Some(mb) => format!("{mb:.1}mb"),
+            None => profile.container.as_str().to_string(),
+        },
+    }
+}
+
+/// renders the profile picker: a scrollable list with a live detail line.
+pub fn render_profile_picker(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    if area.width < 20 || area.height < 8 {
+        return;
+    }
+    let pal = app.palette();
+    let profiles = app.all_profiles();
+    let width = area.width.saturating_sub(4).clamp(20, 66);
+    let height = area.height.saturating_sub(4).clamp(8, 22).min(area.height);
+    let rect = Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, rect);
+
+    let title = Line::from(vec![
+        Span::styled(
+            " profiles ",
+            Style::default().fg(pal.fg).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            " j/k move · enter apply · esc close ",
+            Style::default().fg(pal.muted),
+        ),
+    ]);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(pal.settings_accent))
+        .style(Style::default().bg(pal.overlay_bg))
+        .padding(ratatui::widgets::Padding::horizontal(1))
+        .title(title);
+
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.height < 2 {
+        return;
+    }
+
+    // last inner row is the detail line; the rest is the scrolling list.
+    let list_h = inner.height.saturating_sub(2) as usize;
+    let sel = app.profile_picker_sel.min(profiles.len().saturating_sub(1));
+    let offset = sel.saturating_sub(list_h.saturating_sub(1));
+    let name_w = inner.width.saturating_sub(6) as usize;
+
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(list_h);
+    for (idx, profile) in profiles.iter().enumerate().skip(offset).take(list_h) {
+        let selected = idx == sel;
+        let marker = if selected { " ▸ " } else { "   " };
+        let tag = profile_tag(profile);
+        let name_room = name_w.saturating_sub(tag.chars().count() + 1);
+        let mut name: String = profile.name.chars().take(name_room).collect();
+        if profile.name.chars().count() > name_room {
+            name.pop();
+            name.push('…');
+        }
+        let gap = name_w
+            .saturating_sub(name.chars().count() + tag.chars().count())
+            .max(1);
+        let (marker_style, name_style, tag_style) = if selected {
+            (
+                Style::default()
+                    .fg(pal.settings_accent)
+                    .add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(pal.settings_accent)
+                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(pal.muted),
+            )
+        } else {
+            (
+                Style::default(),
+                Style::default().fg(pal.fg),
+                Style::default().fg(pal.muted),
+            )
+        };
+        lines.push(Line::from(vec![
+            Span::styled(marker.to_string(), marker_style),
+            Span::styled(name, name_style),
+            Span::raw(" ".repeat(gap)),
+            Span::styled(tag, tag_style),
+        ]));
+    }
+    if let Some(profile) = profiles.get(sel) {
+        let detail = format!(
+            "{} {} · {} · {} · {}",
+            profile.container.as_str(),
+            match profile.scale {
+                Some(crate::ffmpeg::plan::Scale::Exact(w, h)) => format!("{w}×{h}"),
+                Some(crate::ffmpeg::plan::Scale::Height(h)) => format!("height {h}"),
+                Some(crate::ffmpeg::plan::Scale::Width(w)) => format!("width {w}"),
+                None => "source size".to_string(),
+            },
+            profile.aspect_mode.label(),
+            profile.encoder.label(),
+            profile.trim_mode.label(),
+        );
+        lines.push(Line::raw(""));
+        lines.push(Line::from(Span::styled(
+            detail,
+            Style::default().fg(pal.muted),
+        )));
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 /// renders the stderr tail from the most recent failed render.

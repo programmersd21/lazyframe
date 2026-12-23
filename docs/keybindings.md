@@ -46,6 +46,7 @@ mouse support depends on the terminal or multiplexer forwarding xterm mouse repo
 | settings · fx | `P` / `R` | save current settings as a profile / rename the active user profile |
 | settings · fx | `D` / `X` | duplicate the active profile / delete the active user profile |
 | settings · fx | `W` / `U` | export profiles to a typed path / import profiles from a typed path |
+| settings · fx | `Space` | open the profile picker (j/k move, `Enter` apply, `Esc` close) |
 | settings · audio | `h` / `l` | select the default or another detected audio stream |
 | command inspector | `y` | copy the complete command to the clipboard |
 | command inspector | `j` / `k`, arrows, mouse wheel | scroll the wrapped command |

@@ -216,16 +216,26 @@ pub const KEYMAP_HELP: &[KeyHelp] = &[
     },
 ];
 
+/// modal flags that change how keys are interpreted. bundled so adding a new
+/// overlay does not turn `map_key` into a wall of positional booleans.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ModalState {
+    pub editing: bool,
+    pub help_open: bool,
+    pub command_open: bool,
+    pub prompt_active: bool,
+    pub profile_picker_open: bool,
+}
+
 /// maps a crossterm key event plus current focus/modal state to an `Action`.
-pub fn map_key(
-    key: KeyEvent,
-    focus: Focus,
-    crop_on: bool,
-    editing: bool,
-    help_open: bool,
-    command_open: bool,
-    prompt_active: bool,
-) -> Option<Action> {
+pub fn map_key(key: KeyEvent, focus: Focus, crop_on: bool, modal: ModalState) -> Option<Action> {
+    let ModalState {
+        editing,
+        help_open,
+        command_open,
+        prompt_active,
+        profile_picker_open,
+    } = modal;
     let key = normalize_shifted_ascii_letter(key);
     if editing {
         return match key.code {
@@ -241,6 +251,18 @@ pub fn map_key(
         return match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => Some(Action::ConfirmYes),
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => Some(Action::ConfirmNo),
+            _ => None,
+        };
+    }
+
+    if profile_picker_open {
+        return match key.code {
+            KeyCode::Char('j') | KeyCode::Down => Some(Action::ProfilePickerMove(1)),
+            KeyCode::Char('k') | KeyCode::Up => Some(Action::ProfilePickerMove(-1)),
+            KeyCode::Enter => Some(Action::ProfilePickerApply),
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char(' ') => {
+                Some(Action::ProfilePickerClose)
+            }
             _ => None,
         };
     }
@@ -359,6 +381,7 @@ pub fn map_key(
             KeyCode::Char('e') => Some(Action::SettingsTabEncode),
             KeyCode::Char('a') => Some(Action::SettingsTabAudio),
             KeyCode::Char('f') => Some(Action::SettingsTabMore),
+            KeyCode::Char(' ') => Some(Action::ProfilePickerOpen),
             KeyCode::Char('P') => Some(Action::ProfileSaveAs),
             KeyCode::Char('R') => Some(Action::ProfileRename),
             KeyCode::Char('D') => Some(Action::ProfileDuplicate),

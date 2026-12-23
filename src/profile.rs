@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::ffmpeg::plan::{
-    Container, CropBox, EncoderChoice, Flip, Rotation, Scale, Settings, TrimMode,
+    AspectMode, Container, CropBox, EncoderChoice, Flip, Rotation, Scale, Settings, TrimMode,
 };
 
 static PROFILE_TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
@@ -40,6 +40,14 @@ pub struct ExportProfile {
     pub gif_fps: u32,
     pub gif_width: u32,
     pub headroom: f64,
+    /// letterbox vs center-crop when the target box aspect differs. defaulted so
+    /// profile files written before this field existed still import.
+    #[serde(default = "default_aspect_mode")]
+    pub aspect_mode: AspectMode,
+}
+
+fn default_aspect_mode() -> AspectMode {
+    AspectMode::Fit
 }
 
 impl ExportProfile {
@@ -68,6 +76,7 @@ impl ExportProfile {
             gif_fps: settings.gif_fps,
             gif_width: settings.gif_width,
             headroom: settings.headroom,
+            aspect_mode: settings.aspect_mode,
         }
     }
 
@@ -96,6 +105,7 @@ impl ExportProfile {
         settings.gif_fps = self.gif_fps;
         settings.gif_width = self.gif_width;
         settings.headroom = self.headroom;
+        settings.aspect_mode = self.aspect_mode;
         settings.allow_floor_bitrate = false;
     }
 
@@ -168,26 +178,51 @@ impl ExportProfile {
             gif_fps: 15,
             gif_width: 480,
             headroom: 0.03,
+            aspect_mode: AspectMode::Fit,
         }
     }
 
     /// built-in starting points offered before any user profile exists.
-    /// resolution profiles come first after balanced: height-capped exports are
-    /// the most common "make it smaller" job, and naming them by height matches
-    /// how the resolution row in the encode tab reads (720p, 1080p, ...).
+    /// order matters for h/l cycling and the picker: platform exports first,
+    /// then pure resolution caps, then size/format extremes, then the odd ones.
+    /// these are sensible starting points, not promises about what any platform
+    /// accepts today - upload requirements change and profiles are editable.
     pub fn builtins() -> Vec<ExportProfile> {
-        let mut balanced = Self::base("balanced mp4");
-        balanced.container = Container::Mp4;
+        // a platform box: exact target dimensions, mp4/aac, source frame rate.
+        // vertical targets default to fill (crop) because letterboxed shorts look
+        // broken; landscape targets default to fit. the planner always prints
+        // which choice is in effect, so nothing happens silently either way.
+        let platform = |name: &str, w: u32, h: u32| {
+            let mut profile = Self::base(name);
+            profile.container = Container::Mp4;
+            profile.scale = Some(Scale::Exact(w, h));
+            profile.aspect_mode = if h > w {
+                AspectMode::Fill
+            } else {
+                AspectMode::Fit
+            };
+            profile
+        };
 
-        let mut res = |name: &str, height: u32| {
+        let res = |name: &str, height: u32| {
             let mut profile = Self::base(name);
             profile.scale = Some(Scale::Height(height));
             profile
         };
 
-        let mut small = Self::base("small (discord-size)");
+        let mut balanced = Self::base("balanced mp4");
+        balanced.container = Container::Mp4;
+
+        let mut small = Self::base("discord");
         small.scale = Some(Scale::Height(720));
         small.target_mb = Some(9.5);
+
+        let mut whatsapp = Self::base("whatsapp");
+        whatsapp.scale = Some(Scale::Height(720));
+        whatsapp.target_mb = Some(15.5);
+
+        let mut email = Self::base("email");
+        email.target_mb = Some(24.0);
 
         let mut gif = Self::base("gif preview");
         gif.container = Container::Gif;
@@ -196,15 +231,45 @@ impl ExportProfile {
         audio.container = Container::Mp3;
         audio.audio_bitrate_kbps = 192;
 
+        let mut archive = Self::base("archive");
+        archive.container = Container::Mkv;
+        archive.crf = Some(18);
+
+        let mut web = Self::base("web");
+        web.scale = Some(Scale::Height(720));
+        web.crf = Some(26);
+
+        let mut lossless = Self::base("lossless (large)");
+        lossless.container = Container::Mkv;
+        lossless.crf = Some(0);
+
         vec![
+            platform("youtube", 1920, 1080),
+            platform("youtube shorts", 1080, 1920),
+            platform("youtube 4k", 3840, 2160),
+            platform("youtube 1440p", 2560, 1440),
+            platform("youtube 720p", 1280, 720),
+            platform("instagram reels", 1080, 1920),
+            platform("instagram stories", 1080, 1920),
+            platform("instagram feed", 1080, 1080),
+            platform("instagram portrait", 1080, 1350),
+            platform("tiktok", 1080, 1920),
+            platform("facebook reels", 1080, 1920),
+            platform("linkedin", 1920, 1080),
+            platform("x / twitter", 1920, 1080),
             balanced,
             res("1080p", 1080),
             res("720p", 720),
             res("480p", 480),
-            res("2160p (4k)", 2160),
+            res("2160p (4k source)", 2160),
             small,
+            whatsapp,
+            email,
             gif,
             audio,
+            archive,
+            web,
+            lossless,
         ]
     }
 }

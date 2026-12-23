@@ -114,6 +114,8 @@ impl App {
             edit_purpose: EditPurpose::SettingsValue,
             selected_segment: None,
             active_profile: None,
+            profile_picker_open: false,
+            profile_picker_sel: 0,
             filmstrip_enabled: false,
             filmstrip_worker: None,
             filmstrip_cache: crate::media::filmstrip::ThumbnailCache::default(),

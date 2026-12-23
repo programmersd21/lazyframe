@@ -9,7 +9,9 @@ notable user-facing changes are recorded here. versions follow the [Semantic Ver
 - multi-segment trimming on the timeline: `a` saves the current range as a segment, `A` writes edits back into the selected segment, `,`/`.` pick segments, `<`/`>` reorder, `X` removes, and `C` toggles between separate `*_partNN` exports and one concatenated file. segments are stored as integer milliseconds, kept in user order, and overlaps are rejected instead of silently merged.
 - accurate trim mode (`fx` tab, `trim mode` row) that re-encodes video and audio so cuts land on the requested frame rather than the nearest keyframe; the default fast mode keeps stream-copy behaviour.
 - subtitle passthrough: compatible subtitle streams are stream-copied into mkv/mp4/mov/webm outputs (toggle on the `fx` tab); streams the container cannot hold are dropped with a plan note instead of failing the render.
-- saved export profiles: four built-ins plus user profiles persisted under `[[profiles]]` in the config file. the `fx` tab applies them with h/l; `P` saves the current settings as a profile, `R` renames, `D` duplicates, `X` deletes, and `W`/`U` export/import profile files. profiles do not store trim points or segments.
+- saved export profiles: platform presets (youtube, youtube shorts/4k/1440p/720p, instagram reels/stories/feed/portrait, tiktok, facebook reels, linkedin, x/twitter), resolution caps (480p through 2160p), discord/whatsapp/email size presets, gif, audio, archive, web, and lossless, plus user profiles persisted under `[[profiles]]` in the config file. the `fx` tab applies them with h/l; `Space` opens a searchable-by-eye profile picker with details; `P` saves the current settings as a profile, `R` renames, `D` duplicates, `X` deletes, and `W`/`U` export/import profile files. profiles do not store trim points or segments.
+- aspect handling for exact target sizes: fit (letterbox) or fill (center-crop), never stretch. the planner states the source→target aspect change, which policy applies, and warns when a target upscales beyond the source.
+- renders are verified with ffprobe (streams present, positive duration) before being installed, so an empty or streamless ffmpeg output can never replace a real file.
 - video transforms on the `fx` tab: 90°/180° rotation, horizontal/vertical flips, and reset by cycling back to none. transforms force a re-encode because stream copy cannot rotate pixels.
 - audio loudness normalization (single-pass `-16 LUFS`) on the audio tab, alongside the existing gain and fades.
 - optional timeline filmstrip (`f` in the timeline): eight evenly spaced thumbnails decoded by one background worker into a bounded cache, without blocking the ui.
@@ -18,6 +20,7 @@ notable user-facing changes are recorded here. versions follow the [Semantic Ver
 
 - segment renders install outputs only after every part succeeds, and concatenated jobs clean up their part files and list file on success, failure, and cancellation alike.
 - a filmstrip sample whose decode never answers (corrupt input) no longer stalls the strip; it is marked failed for that enable instead of retrying forever.
+- rotation and flip changes now update the preview, playback, frame grabs, and filmstrip immediately (previously export-only); the preview pane shows an active-transform indicator, and the `fx` settings tab is grouped into trim / transform / tracks / profile sections like the other tabs.
 
 ### verification
 

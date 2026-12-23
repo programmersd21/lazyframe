@@ -1185,3 +1185,236 @@ fn preview_worker_decodes_rotated_and_plain_frames() {
         "transform must be part of the cache key"
     );
 }
+
+/// mean and spread of the first frame's rgb bytes. a black or empty render has both near zero.
+fn frame_stats(path: &Path) -> (f64, f64) {
+    let out = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .output()
+        .expect("extract frame");
+    assert!(out.status.success());
+    let px = out.stdout.as_chunks::<3>().0;
+    assert!(!px.is_empty(), "no frame decoded from {}", path.display());
+    let n = px.len() as f64;
+    let mean = px
+        .iter()
+        .map(|p| (p[0] as f64 + p[1] as f64 + p[2] as f64) / 3.0)
+        .sum::<f64>()
+        / n;
+    let variance = px
+        .iter()
+        .map(|p| {
+            let v = (p[0] as f64 + p[1] as f64 + p[2] as f64) / 3.0;
+            (v - mean) * (v - mean)
+        })
+        .sum::<f64>()
+        / n;
+    (mean, variance.sqrt())
+}
+
+fn assert_not_black(path: &Path, what: &str) {
+    let (mean, spread) = frame_stats(path);
+    assert!(
+        mean > 20.0 && spread > 5.0,
+        "{what} looks black or empty: mean {mean:.1} spread {spread:.1} ({})",
+        path.display()
+    );
+}
+
+#[test]
+fn transformed_exports_are_not_black() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    use lazyframe::ffmpeg::plan::{AspectMode, Flip, Rotation, Scale};
+
+    let dir = TestDir::new();
+    let input = dir.path("colorful.mp4");
+    generate_video(&input, "320x180");
+    let meta = probe_file(&input).expect("probe transform source");
+
+    for (tag, rotation, flip, scale, aspect) in [
+        ("rotate", Rotation::Cw90, Flip::None, None, AspectMode::Fit),
+        ("flip", Rotation::None, Flip::Both, None, AspectMode::Fit),
+        (
+            "fit",
+            Rotation::None,
+            Flip::None,
+            Some(Scale::Exact(180, 320)),
+            AspectMode::Fit,
+        ),
+        (
+            "fill",
+            Rotation::Cw90,
+            Flip::Horizontal,
+            Some(Scale::Exact(180, 320)),
+            AspectMode::Fill,
+        ),
+    ] {
+        let mut settings = settings_for(&meta);
+        settings.rotation = rotation;
+        settings.flip = flip;
+        settings.scale = scale;
+        settings.aspect_mode = aspect;
+        let output = dir.path(&format!("transformed-{tag}.mp4"));
+        let (event, _) = render_settings(&input, &output, &settings, &meta, &dir);
+        assert!(
+            matches!(event, RenderEvent::Finished { .. }),
+            "{tag}: {event:?}"
+        );
+        assert_not_black(&output, tag);
+    }
+}
+
+#[test]
+fn separate_segment_exports_are_not_black() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    use lazyframe::ffmpeg::plan::TimeRange;
+    use lazyframe::ffmpeg::segments::{build_separate_export, segment_final_paths};
+
+    let dir = TestDir::new();
+    let input = dir.path("segments-color.mp4");
+    generate_video(&input, "320x180");
+    let meta = probe_file(&input).expect("probe segment source");
+    let mut settings = settings_for(&meta);
+    settings.segments = vec![
+        TimeRange::new(0.1, 0.6).expect("range"),
+        TimeRange::new(0.7, 1.0).expect("range"),
+    ];
+    let finals = segment_final_paths(&input, &dir.0, "mp4", 2);
+    let pairs: Vec<_> = finals
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (dir.path(&format!("seg{i}.tmp.mp4")), f.clone()))
+        .collect();
+    let export = build_separate_export(
+        &settings,
+        &meta,
+        &Capabilities::default(),
+        0,
+        &input,
+        &pairs,
+        None,
+    )
+    .expect("build separate export");
+    let job = RenderJob::spawn_outputs(
+        export.commands,
+        export.installs,
+        export.intermediates,
+        None,
+        export.total_duration_sec,
+    );
+    let event = wait_for_event(&job);
+    assert!(
+        matches!(event, RenderEvent::FinishedMany { .. }),
+        "{event:?}"
+    );
+    for path in &finals {
+        assert_not_black(path, "segment part");
+    }
+}
+
+#[test]
+fn transformed_gif_two_pass_and_trimmed_exports_are_not_black() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    use lazyframe::ffmpeg::plan::{Rotation, TimestampSec};
+
+    let dir = TestDir::new();
+    let input = dir.path("combo-source.mp4");
+    generate_video(&input, "320x180");
+    let meta = probe_file(&input).expect("probe combo source");
+
+    // gif carries the same transform chain through its palette graph.
+    let mut gif = settings_for(&meta);
+    gif.container = Container::Gif;
+    gif.rotation = Rotation::Cw90;
+    gif.gif_width = 120;
+    let gif_out = dir.path("combo.gif");
+    let (event, _) = render_settings(&input, &gif_out, &gif, &meta, &dir);
+    assert!(
+        matches!(event, RenderEvent::Finished { .. }),
+        "gif: {event:?}"
+    );
+    assert_not_black(&gif_out, "gif with rotation");
+
+    // two-pass + rotation: both passes must carry the filter chain.
+    let mut two_pass = settings_for(&meta);
+    two_pass.rotation = Rotation::Ccw90;
+    two_pass.encoder = EncoderChoice::Specific(Encoder::X264);
+    two_pass.target_mb = Some(2.0);
+    let tp_out = dir.path("two-pass-rotated.mp4");
+    let (event, commands) = render_settings(&input, &tp_out, &two_pass, &meta, &dir);
+    assert_eq!(commands, 2);
+    assert!(
+        matches!(event, RenderEvent::Finished { .. }),
+        "two-pass: {event:?}"
+    );
+    assert_not_black(&tp_out, "two-pass with rotation");
+
+    // trim + rotation: seeking and filtering together.
+    let mut trimmed = settings_for(&meta);
+    trimmed.rotation = Rotation::Rot180;
+    trimmed.start = TimestampSec(0.2);
+    trimmed.end = TimestampSec(0.8);
+    let trim_out = dir.path("trimmed-rotated.mp4");
+    let (event, _) = render_settings(&input, &trim_out, &trimmed, &meta, &dir);
+    assert!(
+        matches!(event, RenderEvent::Finished { .. }),
+        "trim: {event:?}"
+    );
+    assert_not_black(&trim_out, "trimmed with rotation");
+}
+
+#[test]
+fn empty_or_streamless_render_is_rejected_before_install() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    let dir = TestDir::new();
+    let temporary = dir.path("temporary.mp4");
+    let output = dir.path("output.mp4");
+    // `-f lavfi -i color` with a zero duration exits 0 but muxes no frames.
+    let job = RenderJob::spawn(
+        vec![command(vec![
+            "ffmpeg".into(),
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-nostdin".into(),
+            "-y".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "color=c=black:s=64x64:d=0".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            temporary.to_string_lossy().into_owned(),
+        ])],
+        temporary.clone(),
+        output.clone(),
+        None,
+        1.0,
+    );
+    let event = wait_for_event(&job);
+    assert!(matches!(event, RenderEvent::Failed { .. }), "{event:?}");
+    assert!(!output.exists(), "empty render must not be installed");
+    assert!(!temporary.exists());
+}

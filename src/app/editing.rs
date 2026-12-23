@@ -222,7 +222,7 @@ impl App {
         match self.settings_tab {
             SettingsTab::Encode => 8,
             SettingsTab::Audio => 7,
-            SettingsTab::More => 6,
+            SettingsTab::More => 7,
         }
     }
 
@@ -425,8 +425,13 @@ impl App {
                         }
                     });
                 }
-                4 => self.edit(|s| s.keep_subtitles = !s.keep_subtitles),
-                5 => self.cycle_profile(dir),
+                4 => {
+                    if dir != 0 {
+                        self.edit(|s| s.aspect_mode = s.aspect_mode.next());
+                    }
+                }
+                5 => self.edit(|s| s.keep_subtitles = !s.keep_subtitles),
+                6 => self.cycle_profile(dir),
                 _ => {}
             },
         }
@@ -620,6 +625,14 @@ impl App {
                     }
                 }
                 4 => {
+                    if let Some(mode) = crate::ffmpeg::plan::AspectMode::parse(&lower) {
+                        self.edit(|s| s.aspect_mode = mode);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                5 => {
                     if let Some(value) = parse_bool_typed(&lower) {
                         self.edit(|s| s.keep_subtitles = value);
                         true
@@ -627,7 +640,7 @@ impl App {
                         false
                     }
                 }
-                5 => self.apply_profile_by_name(val),
+                6 => self.apply_profile_by_name(val),
                 _ => false,
             },
         };
@@ -657,7 +670,7 @@ impl App {
         true
     }
 
-    fn apply_profile(&mut self, profile: &crate::profile::ExportProfile) {
+    pub(super) fn apply_profile(&mut self, profile: &crate::profile::ExportProfile) {
         // snapshot first so applying a profile is one undo step, like any other edit.
         self.undo_history.push(crate::app::state::EditSnapshot {
             settings: self.settings.clone(),
@@ -685,15 +698,17 @@ impl App {
         if profiles.is_empty() {
             return;
         }
-        let current = self
-            .active_profile
-            .as_deref()
-            .and_then(|name| {
-                profiles
-                    .iter()
-                    .position(|p| p.name.eq_ignore_ascii_case(name))
-            })
-            .unwrap_or(0) as i32;
+        // with nothing active, the first press should land on the first profile
+        // (or the last one when cycling backwards), not skip to the second.
+        let current = match self.active_profile.as_deref().and_then(|name| {
+            profiles
+                .iter()
+                .position(|p| p.name.eq_ignore_ascii_case(name))
+        }) {
+            Some(position) => position as i32,
+            None if dir > 0 => -1,
+            None => 0,
+        };
         let next = (current + dir).rem_euclid(profiles.len() as i32) as usize;
         let profile = profiles[next].clone();
         self.apply_profile(&profile);

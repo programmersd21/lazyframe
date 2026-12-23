@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::error::AppError;
 use crate::ffmpeg::plan::{
-    Container, EncoderChoice, Flip, Rotation, Settings, TimestampSec, TrimMode,
+    AspectMode, Container, EncoderChoice, Flip, Rotation, Settings, TimestampSec, TrimMode,
 };
 
 static CONFIG_TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
@@ -46,6 +46,7 @@ pub struct Config {
     pub trim_mode: TrimMode,
     pub keep_subtitles: bool,
     pub loudnorm: bool,
+    pub aspect_mode: AspectMode,
     pub profiles: Vec<crate::profile::ExportProfile>,
 }
 
@@ -73,6 +74,7 @@ impl Default for Config {
             trim_mode: TrimMode::Fast,
             keep_subtitles: true,
             loudnorm: false,
+            aspect_mode: AspectMode::Fit,
             profiles: Vec::new(),
             presets: vec![
                 SizePreset {
@@ -310,6 +312,7 @@ impl Config {
             flip: Flip::None,
             keep_subtitles: self.keep_subtitles,
             loudnorm: self.loudnorm,
+            aspect_mode: AspectMode::Fit,
         }
     }
 }
@@ -503,6 +506,10 @@ fn merge_defaults(cfg: &mut Config, val: toml::Value, warnings: &mut Vec<String>
             "loudnorm" => match v.as_bool() {
                 Some(b) => cfg.loudnorm = b,
                 None => warnings.push("config: defaults.loudnorm must be a bool".into()),
+            },
+            "aspect_mode" => match v.as_str().and_then(AspectMode::parse) {
+                Some(mode) => cfg.aspect_mode = mode,
+                None => warnings.push("config: defaults.aspect_mode must be fit or fill".into()),
             },
             other => warnings.push(format!("config: unknown key defaults.{other}")),
         }

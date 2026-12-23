@@ -8,6 +8,8 @@
 - [ ] `cargo clippy --all-targets --locked -- -D warnings`
 - [ ] `cargo test --locked`
 - [ ] real ffmpeg run noted when changing ffmpeg or media behavior
+- [ ] output verified with ffprobe (streams/codec/duration/dimensions), not just exit status
+- [ ] docs updated when behavior changed (README, keybindings, config example, changelog)
 
 ## ai assistance
 

@@ -385,6 +385,21 @@ impl RenderJob {
                 done_weight += cmd.weight;
             }
 
+            // ffmpeg can exit 0 while producing an empty container (a trim past the
+            // last frame, a filter graph that emitted nothing). verify the media
+            // before installing, so a black or streamless file never reaches the user.
+            for temp in &temps_bg {
+                if let Err(reason) = verify_media_output(temp) {
+                    cleanup_all(&temps_bg, &intermediates_bg, passlog_bg.as_deref());
+                    let _ = tx.send(RenderEvent::Failed {
+                        reason,
+                        stderr_tail: Vec::new(),
+                    });
+                    finished_bg.store(true, Ordering::SeqCst);
+                    return;
+                }
+            }
+
             // do not silently replace a destination: the UI may have been configured
             // without a confirmation prompt, but users still own existing files.
             // hard-link installation is atomic and fails if the destination already exists,
@@ -480,6 +495,51 @@ impl Drop for RenderJob {
             );
         }
     }
+}
+
+/// sanity-checks a rendered file with ffprobe: at least one stream, and a positive
+/// duration when the container reports one at all (gif and some raw formats do not).
+fn verify_media_output(path: &Path) -> Result<(), String> {
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if size == 0 {
+        return Err("render produced an empty file".to_string());
+    }
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=codec_type",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("could not verify output with ffprobe: {e}"))?;
+    if !out.status.success() {
+        return Err("render produced an unreadable media file".to_string());
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("could not parse ffprobe verification: {e}"))?;
+    let stream_count = parsed
+        .get("streams")
+        .and_then(|s| s.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    if stream_count == 0 {
+        return Err("render produced a file with no streams".to_string());
+    }
+    if let Some(duration) = parsed
+        .get("format")
+        .and_then(|f| f.get("duration"))
+        .and_then(|d| d.as_str())
+        .and_then(|d| d.parse::<f64>().ok())
+        && duration <= 0.0
+    {
+        return Err("render produced a zero-length media file".to_string());
+    }
+    Ok(())
 }
 
 fn cleanup_all(temps: &[PathBuf], intermediates: &[PathBuf], passlog_dir: Option<&Path>) {

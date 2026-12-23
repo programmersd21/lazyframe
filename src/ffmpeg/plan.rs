@@ -163,6 +163,44 @@ impl TrimMode {
     }
 }
 
+/// what happens when the target box (Scale::Exact) does not match the source aspect.
+/// there is deliberately no stretch option: distorting footage silently is never right,
+/// so the only choices are letterboxing or cropping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AspectMode {
+    /// preserve the whole frame, pad with black bars (contain).
+    Fit,
+    /// fill the box edge to edge, center-cropping the overflow (cover).
+    Fill,
+}
+
+impl AspectMode {
+    /// next mode for the settings row cycle.
+    pub fn next(self) -> Self {
+        match self {
+            AspectMode::Fit => AspectMode::Fill,
+            AspectMode::Fill => AspectMode::Fit,
+        }
+    }
+
+    /// lowercase label for the settings pane.
+    pub fn label(self) -> &'static str {
+        match self {
+            AspectMode::Fit => "fit",
+            AspectMode::Fill => "fill",
+        }
+    }
+
+    /// parses an aspect mode name from config or a typed settings value.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "fit" | "pad" | "contain" | "bars" => Some(AspectMode::Fit),
+            "fill" | "crop" | "cover" => Some(AspectMode::Fill),
+            _ => None,
+        }
+    }
+}
+
 /// user-selected video rotation applied on top of whatever the container metadata says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Rotation {
@@ -627,6 +665,8 @@ pub struct EncodePlan {
     pub flip: Flip,
     /// trim mode the plan was resolved under, kept for notes and the command inspector.
     pub trim_mode: TrimMode,
+    /// how an exact target box is reached: letterbox or center-crop, never stretch.
+    pub aspect_mode: AspectMode,
 }
 
 impl EncodePlan {
@@ -688,6 +728,8 @@ pub struct Settings {
     pub keep_subtitles: bool,
     /// single-pass loudness normalization (-16 LUFS) on the audio encode path.
     pub loudnorm: bool,
+    /// how an exact target box is reached: letterbox or center-crop, never stretch.
+    pub aspect_mode: AspectMode,
 }
 
 impl Settings {
@@ -733,6 +775,7 @@ pub fn resolve_plan(
             rotation: settings.rotation,
             flip: settings.flip,
             trim_mode: settings.trim_mode,
+            aspect_mode: settings.aspect_mode,
         });
     }
 
@@ -767,6 +810,7 @@ pub fn resolve_plan(
             rotation: settings.rotation,
             flip: settings.flip,
             trim_mode: settings.trim_mode,
+            aspect_mode: settings.aspect_mode,
         });
     }
 
@@ -878,6 +922,35 @@ pub fn resolve_plan(
     };
 
     let (subtitles, dropped_subtitles) = resolve_subtitles(settings, meta, settings.container);
+    // surface the aspect decision before encoding: nobody should discover black bars
+    // or a cropped subject after a ten-minute export.
+    if note.is_none()
+        && let Some(Scale::Exact(tw, th)) = settings.scale
+    {
+        let (disp_w, disp_h) = transformed_dimensions(meta, settings.rotation);
+        if disp_w > 0 && disp_h > 0 {
+            let src_ratio = disp_w as f64 / disp_h as f64;
+            let dst_ratio = tw as f64 / th as f64;
+            if (src_ratio - dst_ratio).abs() / dst_ratio > 0.01 {
+                note = Some(format!(
+                    "aspect {:.2}:1 → {:.2}:1 {}",
+                    src_ratio,
+                    dst_ratio,
+                    match settings.aspect_mode {
+                        AspectMode::Fit => "(bars)",
+                        AspectMode::Fill => "(crop)",
+                    }
+                ));
+            }
+            if tw > disp_w || th > disp_h {
+                let up = "upscales beyond source";
+                note = Some(match note {
+                    Some(existing) => format!("{existing}; {up}"),
+                    None => up.to_string(),
+                });
+            }
+        }
+    }
     if note.is_none() {
         if accurate && matches!(video, VideoPlan::Encode { .. }) {
             note = Some("accurate trim re-encodes video".to_string());
@@ -900,6 +973,7 @@ pub fn resolve_plan(
         rotation: settings.rotation,
         flip: settings.flip,
         trim_mode: settings.trim_mode,
+        aspect_mode: settings.aspect_mode,
     })
 }
 

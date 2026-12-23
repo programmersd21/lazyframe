@@ -38,8 +38,16 @@ pub struct ThumbnailResult {
     pub image: DynamicImage,
 }
 
+struct PendingThumbnail {
+    generation: u64,
+    index: usize,
+    time_sec: f64,
+    rotation: Rotation,
+    flip: Flip,
+}
+
 struct SharedSlot {
-    pending: Mutex<Option<(u64, usize, f64, Rotation, Flip)>>,
+    pending: Mutex<Option<PendingThumbnail>>,
     cv: Condvar,
     shutdown: Mutex<bool>,
 }
@@ -79,13 +87,15 @@ impl FilmstripWorker {
                     }
                     guard.take()
                 };
-                let Some((generation, index, time_sec, rotation, flip)) = req else {
+                let Some(req) = req else {
                     continue;
                 };
-                if let Some(image) = decode_thumbnail(&path, time_sec, rotation, flip, &shared_bg) {
+                if let Some(image) =
+                    decode_thumbnail(&path, req.time_sec, req.rotation, req.flip, &shared_bg)
+                {
                     let _ = tx.send(ThumbnailResult {
-                        generation,
-                        index,
+                        generation: req.generation,
+                        index: req.index,
                         image,
                     });
                 }
@@ -104,7 +114,13 @@ impl FilmstripWorker {
         let generation = self.next_gen;
         self.next_gen = self.next_gen.saturating_add(1);
         if let Ok(mut slot) = self.shared.pending.lock() {
-            *slot = Some((generation, index, time_sec.max(0.0), rotation, flip));
+            *slot = Some(PendingThumbnail {
+                generation,
+                index,
+                time_sec: time_sec.max(0.0),
+                rotation,
+                flip,
+            });
             self.shared.cv.notify_one();
         }
         generation

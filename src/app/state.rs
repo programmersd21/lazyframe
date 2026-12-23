@@ -86,6 +86,9 @@ pub struct App {
     pub selected_segment: Option<usize>,
     /// name of the last applied profile. cleared when a manual edit diverges from it.
     pub active_profile: Option<String>,
+    /// profile picker overlay state: open flag and selected index into `all_profiles`.
+    pub profile_picker_open: bool,
+    pub profile_picker_sel: usize,
     pub filmstrip_enabled: bool,
     pub filmstrip_worker: Option<crate::media::filmstrip::FilmstripWorker>,
     pub filmstrip_cache: crate::media::filmstrip::ThumbnailCache,

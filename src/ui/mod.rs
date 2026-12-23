@@ -68,7 +68,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
     }
     cmdline::render_hint(frame, layout.hint, app);
 
-    if app.command_open {
+    if app.profile_picker_open {
+        overlays::render_profile_picker(frame, area, app);
+    } else if app.command_open {
         overlays::render_command(frame, area, app);
     } else if app.help_open {
         overlays::render_help(frame, area, app);

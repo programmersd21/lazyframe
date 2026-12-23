@@ -84,6 +84,9 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         SettingsTab::More => build_more_rows(app, w, &mut lines),
     }
 
+    // at the 80x24 minimum the fx tab is exactly one line too tall; clipping the
+    // tail here is deliberate and drops the least important hint, not a mid-row.
+    lines.truncate(inner.height as usize);
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -289,12 +292,14 @@ fn build_more_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
     let pal = app.palette();
     let focused = app.focus == Focus::Settings;
 
+    // keep every value short: the pane is 34 columns wide and format_row truncates,
+    // but a truncated value is still a worse read than a compact one.
     let segments_val = if app.settings.segments.is_empty() {
         "off".to_string()
     } else if app.settings.segment_concat {
-        format!("concat · {} segs", app.settings.segments.len())
+        format!("{} · concat", app.settings.segments.len())
     } else {
-        format!("separate · {} segs", app.settings.segments.len())
+        format!("{} · files", app.settings.segments.len())
     };
     let profile_val = app
         .active_profile
@@ -309,18 +314,19 @@ fn build_more_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
     let subtitles_val = if !app.settings.keep_subtitles {
         "off".to_string()
     } else if subtitle_count == 0 {
-        "on · none in file".to_string()
+        "on".to_string()
     } else {
-        format!("on · {subtitle_count} in file")
+        format!("on ({subtitle_count})")
     };
 
     // row order here is load-bearing: change_setting/apply_typed_value and the
     // mouse map in input.rs all index by these positions.
-    let rows: [(&str, String); 6] = [
+    let rows: [(&str, String); 7] = [
         ("trim mode", app.settings.trim_mode.label().into()),
         ("segments", segments_val),
         ("rotation", app.settings.rotation.label().into()),
         ("flip", app.settings.flip.label().into()),
+        ("aspect", app.settings.aspect_mode.label().into()),
         ("subtitles", subtitles_val),
         ("profile", profile_val),
     ];
@@ -357,18 +363,20 @@ fn build_more_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
     row(out, 2);
     row(out, 3);
     push_divider(width, &pal, out);
-    section(out, "tracks");
+    section(out, "output");
     row(out, 4);
-    push_divider(width, &pal, out);
-    section(out, "profile");
     row(out, 5);
     push_divider(width, &pal, out);
+    section(out, "profile");
+    row(out, 6);
+    push_divider(width, &pal, out);
+    // these must fit in a 34-column pane; anything longer is silently clipped.
     out.push(Line::from(Span::styled(
-        "   P save · R rename · D duplicate · X delete",
+        "   P save R ren D dup X del",
         Style::default().fg(pal.muted),
     )));
     out.push(Line::from(Span::styled(
-        "   W export · U import · timeline a/,/. segments",
+        "   W/U files · space pick",
         Style::default().fg(pal.muted),
     )));
 }
@@ -381,6 +389,17 @@ fn format_row(
     readonly: bool,
     pal: &crate::theme::Palette,
 ) -> Line<'static> {
+    // truncate with an ellipsis instead of letting ratatui clip mid-glyph: a value
+    // that ends in "…" reads as "there is more", a chopped word reads as a bug.
+    let max_val = width.saturating_sub(3 + label.chars().count() + 2).max(1);
+    let val: String = if val.chars().count() > max_val {
+        let mut short: String = val.chars().take(max_val.saturating_sub(1)).collect();
+        short.push('…');
+        short
+    } else {
+        val.to_string()
+    };
+    let val = val.as_str();
     let marker = if selected { " ▸ " } else { "   " };
     let row_bg = if selected {
         Style::default().bg(pal.overlay_bg)

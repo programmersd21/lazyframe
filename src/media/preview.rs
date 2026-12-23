@@ -121,16 +121,7 @@ impl PreviewWorker {
                     continue;
                 };
 
-                if let Some(image) = decode_frame(
-                    &path,
-                    req.time_sec,
-                    req.px_w,
-                    req.disp_w,
-                    req.disp_h,
-                    req.rotation,
-                    req.flip,
-                    &shared_bg,
-                ) {
+                if let Some(image) = decode_frame(&path, &req, &shared_bg) {
                     let key =
                         FrameKey::with_transform(req.time_sec, req.px_w, req.rotation, req.flip);
                     let _ = tx.send(PreviewResult {
@@ -199,21 +190,12 @@ impl Drop for PreviewWorker {
     }
 }
 
-fn decode_frame(
-    path: &PathBuf,
-    time_sec: f64,
-    px_w: u32,
-    disp_w: u32,
-    disp_h: u32,
-    rotation: Rotation,
-    flip: Flip,
-    shared: &SharedSlot,
-) -> Option<DynamicImage> {
-    let ss = format_ffmpeg(time_sec);
-    let (frame_w, frame_h) = preview_frame_dimensions(px_w, disp_w, disp_h);
+fn decode_frame(path: &PathBuf, req: &PreviewRequest, shared: &SharedSlot) -> Option<DynamicImage> {
+    let ss = format_ffmpeg(req.time_sec);
+    let (frame_w, frame_h) = preview_frame_dimensions(req.px_w, req.disp_w, req.disp_h);
     // transforms first, then scale into the rotated frame size: the cached
     // image is the picture the user sees, crop overlay included.
-    let mut vf_parts = transform_filters(rotation, flip);
+    let mut vf_parts = transform_filters(req.rotation, req.flip);
     vf_parts.push(format!("scale={frame_w}:{frame_h}"));
     let vf = vf_parts.join(",");
     // -ss before -i keeps scrubbing responsive without decoding from frame 0.

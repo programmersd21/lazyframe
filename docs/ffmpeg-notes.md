@@ -14,7 +14,15 @@ the probe records all stream indices, types, codecs, language/title tags, and de
 
 ## accurate trims and transforms
 
-fast mode stream-copies when the container allows it, so cuts land on keyframes. accurate mode always re-encodes video and audio, which lands cuts on the requested frame. rotation/flip transforms also force a re-encode and run before crop in the filter chain; crop coordinates are clamped in post-transform dimensions. loudness normalization is single-pass dynamic loudnorm (-16 LUFS), not measured two-pass.
+fast mode stream-copies when the container allows it, so cuts land on keyframes. accurate mode always re-encodes video and audio, which lands cuts on the requested frame. rotation/flip transforms also force a re-encode and run before crop in the filter chain; crop coordinates are clamped in post-transform dimensions. the same `transform_filters` helper feeds the export chain, the paused preview decoder, the playback stream, frame grabs, and filmstrip thumbnails, so every surface draws the same orientation; the preview cache key includes the transform for the same reason. loudness normalization is single-pass dynamic loudnorm (-16 LUFS), not measured two-pass.
+
+## aspect handling for exact sizes
+
+`Scale::Exact` is a bounding box, never a stretch. fit scales with `force_original_aspect_ratio=decrease` and pads with black bars; fill scales with `increase` and center-crops. `force_divisible_by=2` keeps yuv420p chroma planes valid on both paths. the planner notes the source→target aspect change and whether it pads or crops, and warns when the target upscales beyond the source. platform profiles pick fill for vertical targets (letterboxed shorts look broken) and fit for landscape ones, and every built-in is editable rather than an official platform spec.
+
+## output verification
+
+after ffmpeg exits successfully, the runner probes each finished temporary file before installing it: at least one stream must exist, and a reported duration must be positive. this catches ffmpeg exiting 0 with an empty container (a trim past the last frame, a filter graph that emitted nothing) so a black or streamless file never replaces a real one.
 
 ## segment exports
 

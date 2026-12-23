@@ -223,10 +223,13 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> std::io::
                         key,
                         app.focus,
                         app.settings.crop.is_some(),
-                        app.editing,
-                        app.help_open || app.show_stderr,
-                        app.command_open,
-                        app.prompt.is_some(),
+                        lazyframe::event::ModalState {
+                            editing: app.editing,
+                            help_open: app.help_open || app.show_stderr,
+                            command_open: app.command_open,
+                            prompt_active: app.prompt.is_some(),
+                            profile_picker_open: app.profile_picker_open,
+                        },
                     ) {
                         app.handle_action(action);
                     }
