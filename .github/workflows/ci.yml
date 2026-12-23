@@ -51,6 +51,24 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
 
+  cross-platform:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: ${{ matrix.os }}
+      # ffmpeg is not installed here, so the real-media tests skip themselves;
+      # what runs is every unit test plus the app/snapshot suites on a real
+      # windows and macos filesystem, including the windows replacement fallback.
+      - run: cargo test --locked
+
   msrv:
     name: Minimum Rust version (1.90)
     runs-on: ubuntu-latest
