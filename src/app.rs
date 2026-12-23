@@ -121,6 +121,8 @@ impl App {
                 .map(|_| None)
                 .collect(),
             filmstrip_pending: None,
+            filmstrip_pending_since: None,
+            filmstrip_failed: vec![false; crate::media::filmstrip::FILMSTRIP_SAMPLES],
             help_open: false,
             show_stderr: false,
             help_scroll: 0,

@@ -141,7 +141,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         let desired_px_w = preview_pixel_width(fit_rect.width, fw);
         app.set_preview_px_width(desired_px_w);
         if let Some(state) = app.image_state.as_mut() {
-            // Render into the one fitted rect on every frame. Using the protocol's
+            // render into the one fitted rect on every frame. Using the protocol's
             // own size here made the image jump when paused and playback frames
             // had even-pixel rounding differences.
             let img = StatefulImage::default().resize(Resize::Scale(None));

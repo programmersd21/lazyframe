@@ -214,7 +214,7 @@ impl App {
             .extension()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.settings.container.as_str().into());
-        // A per-render name prevents two app instances (or a stale crashed render) from
+        // a per-render name prevents two app instances (or a stale crashed render) from
         // writing the same temporary file. Keep it beside the destination for finalization.
         let temp_output = parent.join(format!(
             ".{stem}.lazyframe-{}-{}.part.{ext}",

@@ -2,6 +2,29 @@
 
 notable user-facing changes are recorded here. versions follow the [Semantic Versioning](https://semver.org/) format.
 
+## [1.4.0] - 2026-12-23
+
+### added
+
+- multi-segment trimming on the timeline: `a` saves the current range as a segment, `A` writes edits back into the selected segment, `,`/`.` pick segments, `<`/`>` reorder, `X` removes, and `C` toggles between separate `*_partNN` exports and one concatenated file. segments are stored as integer milliseconds, kept in user order, and overlaps are rejected instead of silently merged.
+- accurate trim mode (`fx` tab, `trim mode` row) that re-encodes video and audio so cuts land on the requested frame rather than the nearest keyframe; the default fast mode keeps stream-copy behaviour.
+- subtitle passthrough: compatible subtitle streams are stream-copied into mkv/mp4/mov/webm outputs (toggle on the `fx` tab); streams the container cannot hold are dropped with a plan note instead of failing the render.
+- saved export profiles: four built-ins plus user profiles persisted under `[[profiles]]` in the config file. the `fx` tab applies them with h/l; `P` saves the current settings as a profile, `R` renames, `D` duplicates, `X` deletes, and `W`/`U` export/import profile files. profiles do not store trim points or segments.
+- video transforms on the `fx` tab: 90°/180° rotation, horizontal/vertical flips, and reset by cycling back to none. transforms force a re-encode because stream copy cannot rotate pixels.
+- audio loudness normalization (single-pass `-16 LUFS`) on the audio tab, alongside the existing gain and fades.
+- optional timeline filmstrip (`f` in the timeline): eight evenly spaced thumbnails decoded by one background worker into a bounded cache, without blocking the ui.
+
+### fixed
+
+- segment renders install outputs only after every part succeeds, and concatenated jobs clean up their part files and list file on success, failure, and cancellation alike.
+- a filmstrip sample whose decode never answers (corrupt input) no longer stalls the strip; it is marked failed for that enable instead of retrying forever.
+
+### verification
+
+- Linux x86_64: full `cargo test` suite passes, including new real-FFmpeg fixtures for separate and concatenated segment exports (duration and stream checks via ffprobe), accurate-vs-copy trim start frame (red/blue fixture with a single keyframe), rotation dimension swap, and subtitle passthrough into mkv.
+- `cargo fmt`, strict Clippy, and the release build are run before tagging; results are recorded on the release.
+- macOS and Windows runtime behaviour remains unverified beyond CI builds.
+
 ## [1.3.0] - 2026-12-23
 
 ### fixed

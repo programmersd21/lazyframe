@@ -218,6 +218,8 @@ impl App {
         }
         self.filmstrip_enabled = !self.filmstrip_enabled;
         if self.filmstrip_enabled {
+            // a fresh enable is a fresh chance: forget which samples failed last time.
+            self.filmstrip_failed.iter_mut().for_each(|f| *f = false);
             // rebuild visible cells from anything already cached this session.
             for idx in 0..FILMSTRIP_SAMPLES {
                 if let (Some(picker), Some(img)) =
@@ -265,11 +267,27 @@ impl App {
             }
             if matches!(self.filmstrip_pending, Some((_, pending_idx)) if pending_idx == idx) {
                 self.filmstrip_pending = None;
+                self.filmstrip_pending_since = None;
             }
             got = true;
         }
         if got {
             self.dirty = true;
+        }
+
+        // a decode that never answers (corrupt input, exotic codec) must not stall
+        // the strip: after a few seconds the sample is marked failed for this enable.
+        let pending_expired = matches!(
+            (self.filmstrip_pending, self.filmstrip_pending_since),
+            (Some(_), Some(since)) if since.elapsed() > Duration::from_secs(5)
+        );
+        if pending_expired
+            && let Some((_, idx)) = self.filmstrip_pending
+            && let Some(failed) = self.filmstrip_failed.get_mut(idx)
+        {
+            *failed = true;
+            self.filmstrip_pending = None;
+            self.filmstrip_pending_since = None;
         }
 
         let pending_live = matches!(
@@ -278,12 +296,15 @@ impl App {
         );
         if !pending_live {
             self.filmstrip_pending = None;
+            self.filmstrip_pending_since = None;
             if let Some(worker) = self.filmstrip_worker.as_mut() {
                 for idx in 0..FILMSTRIP_SAMPLES {
-                    if self.filmstrip_cache.get(idx).is_none() {
+                    let failed = self.filmstrip_failed.get(idx).copied().unwrap_or(false);
+                    if !failed && self.filmstrip_cache.get(idx).is_none() {
                         let time = sample_time(idx, FILMSTRIP_SAMPLES, self.meta.duration_sec);
                         let generation = worker.request(idx, time);
                         self.filmstrip_pending = Some((generation, idx));
+                        self.filmstrip_pending_since = Some(Instant::now());
                         break;
                     }
                 }

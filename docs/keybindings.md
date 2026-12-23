@@ -32,12 +32,20 @@ mouse support depends on the terminal or multiplexer forwarding xterm mouse repo
 | timeline | `h` / `l` | scrub one frame |
 | timeline | `H` / `L` | scrub by the coarse step |
 | timeline | `s` / `Space` | toggle keyframe snapping / jump to the nearer trim point |
+| timeline | `a` / `A` | add current range as a segment / write edits into the selected segment |
+| timeline | `,` / `.` | select previous / next segment (loads its bounds into the trim) |
+| timeline | `<` / `>` | move selected segment earlier / later in export order |
+| timeline | `X` / `C` | remove selected segment / toggle concat vs separate segment export |
+| timeline | `f` | toggle the filmstrip thumbnail strip |
 | settings | `j` / `k` | move between rows |
 | settings | `h` / `l` | change the selected value |
 | settings | `H` / `L` | change the selected value by a larger step |
 | settings | `n` | type an exact value when supported by the selected row |
 | settings | `d` / `m` | cycle target-size presets / toggle metadata stripping |
-| settings | `e` / `a` | select encode / audio tab |
+| settings | `e` / `a` / `f` | select encode / audio / fx tab |
+| settings · fx | `P` / `R` | save current settings as a profile / rename the active user profile |
+| settings · fx | `D` / `X` | duplicate the active profile / delete the active user profile |
+| settings · fx | `W` / `U` | export profiles to a typed path / import profiles from a typed path |
 | settings · audio | `h` / `l` | select the default or another detected audio stream |
 | command inspector | `y` | copy the complete command to the clipboard |
 | command inspector | `j` / `k`, arrows, mouse wheel | scroll the wrapped command |

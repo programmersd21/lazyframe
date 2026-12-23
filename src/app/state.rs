@@ -93,6 +93,11 @@ pub struct App {
     pub filmstrip_cells: Vec<Option<StatefulProtocol>>,
     /// (generation, sample index) currently being decoded, if any.
     pub filmstrip_pending: Option<(u64, usize)>,
+    /// when the pending sample was requested; a decode that never answers must
+    /// not stall the strip on corrupt media forever.
+    pub filmstrip_pending_since: Option<Instant>,
+    /// sample slots whose decode timed out; not retried again this enable.
+    pub filmstrip_failed: Vec<bool>,
     pub help_open: bool,
     pub show_stderr: bool,
     pub help_scroll: usize,

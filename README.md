@@ -19,8 +19,10 @@
 
 ## features
 
-- fast stream-copy trims when the selected edits and output format allow it.
-- crop, scale, frame-rate, audio, and target-size controls.
+- fast stream-copy trims when the selected edits and output format allow it, plus an accurate re-encode trim mode for frame-exact cuts.
+- multi-segment trimming: save several ranges on the timeline and export them as separate files or one concatenated file.
+- crop, scale, frame-rate, audio, target-size, rotation/flip, and subtitle-passthrough controls.
+- saved export profiles (built-in and your own, importable/exportable as toml), audio gain/fades/loudness normalization, and an optional timeline filmstrip.
 - gif export with palette generation for cleaner colors.
 - live preview, timeline scrubbing, waveform, audio-track selection, and render progress.
 - a single-line command preview and scrollable full-command inspector with clipboard copy, plus undo/redo and configurable themes.
@@ -129,7 +131,7 @@ the optional configuration file is read from `$XDG_CONFIG_HOME/lazyframe/config.
 
 ## scope
 
-lazyframe focuses on single-file, everyday conversions and edits. it inventories subtitle streams but currently drops them during export; audio-track selection is supported. it does not currently support subtitle editing, batch queues, multi-clip timelines, custom filter chains, or automatic updates.
+lazyframe focuses on single-file, everyday conversions and edits. subtitle streams that the output container can stream-copy (for example subrip into mkv, mov_text into mp4) are carried through; others are dropped with a note on the plan. it does not currently support subtitle editing or conversion, batch queues, multi-track timelines, custom filter chains, or automatic updates. the in-app preview does not apply rotation/flips; those transforms are applied at export time.
 
 ## license
 

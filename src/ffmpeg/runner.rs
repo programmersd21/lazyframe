@@ -244,7 +244,7 @@ impl RenderJob {
                     })
                 });
 
-                // A worker must always have a way to consume stdout. If taking the
+                // a worker must always have a way to consume stdout. If taking the
                 // pipe fails, terminate/reap the child instead of leaving it blocked.
                 let Some(out_pipe) = stdout else {
                     let _ = child.kill();
@@ -385,9 +385,9 @@ impl RenderJob {
                 done_weight += cmd.weight;
             }
 
-            // Do not silently replace a destination: the UI may have been configured
+            // do not silently replace a destination: the UI may have been configured
             // without a confirmation prompt, but users still own existing files.
-            // Hard-link installation is atomic and fails if the destination already exists,
+            // hard-link installation is atomic and fails if the destination already exists,
             // avoiding the check-then-rename race that can clobber another process's file.
             for (temp, final_output) in &installs_bg {
                 if let Err(e) = std::fs::hard_link(temp, final_output) {
@@ -470,8 +470,8 @@ impl Drop for RenderJob {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-        // The worker owns reaping. After it exits, no process can still write
-        // these paths, so Drop can safely perform a final idempotent cleanup.
+        // the worker owns reaping. after it exits, no process can still write
+        // these paths, so drop can safely perform a final idempotent cleanup.
         if !self.finished.load(Ordering::SeqCst) {
             cleanup_all(
                 &self.temp_outputs,

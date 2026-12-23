@@ -428,10 +428,8 @@ fn profile_cycle_save_duplicate_rename_delete_round_trip() {
     use lazyframe::action::SettingsTab;
 
     // keep profile persistence inside a temp config home for this test.
-    let root = std::env::temp_dir().join(format!(
-        "lazyframe-profile-app-test-{}",
-        std::process::id()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("lazyframe-profile-app-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create config home");
     // SAFETY: this test binary does not read XDG_CONFIG_HOME from other threads
@@ -485,10 +483,11 @@ fn filmstrip_toggle_without_picker_reports_error() {
     let mut app = fake_app();
     app.handle_action(Action::FilmstripToggle);
     assert!(!app.filmstrip_enabled);
-    assert!(app
-        .toast
-        .as_ref()
-        .is_some_and(|t| t.is_error && t.text.contains("image preview")));
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|t| t.is_error && t.text.contains("image preview"))
+    );
 }
 
 #[test]
@@ -525,10 +524,7 @@ fn timeline_and_settings_keys_map_to_new_actions() {
         timeline(KeyCode::Char('<')),
         Some(Action::SegmentMoveEarlier)
     );
-    assert_eq!(
-        timeline(KeyCode::Char('>')),
-        Some(Action::SegmentMoveLater)
-    );
+    assert_eq!(timeline(KeyCode::Char('>')), Some(Action::SegmentMoveLater));
     assert_eq!(
         timeline(KeyCode::Char('C')),
         Some(Action::SegmentToggleConcat)
@@ -546,20 +542,8 @@ fn timeline_and_settings_keys_map_to_new_actions() {
             false,
         )
     };
-    assert_eq!(
-        settings(KeyCode::Char('f')),
-        Some(Action::SettingsTabMore)
-    );
-    assert_eq!(
-        settings(KeyCode::Char('P')),
-        Some(Action::ProfileSaveAs)
-    );
-    assert_eq!(
-        settings(KeyCode::Char('W')),
-        Some(Action::ProfileExport)
-    );
-    assert_eq!(
-        settings(KeyCode::Char('U')),
-        Some(Action::ProfileImport)
-    );
+    assert_eq!(settings(KeyCode::Char('f')), Some(Action::SettingsTabMore));
+    assert_eq!(settings(KeyCode::Char('P')), Some(Action::ProfileSaveAs));
+    assert_eq!(settings(KeyCode::Char('W')), Some(Action::ProfileExport));
+    assert_eq!(settings(KeyCode::Char('U')), Some(Action::ProfileImport));
 }
