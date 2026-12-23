@@ -22,10 +22,16 @@ jobs:
             os: ubuntu-24.04
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04
+          # the macOS binaries are cross-built on Linux with zig as the linker.
+          # github's macOS runner pool has been badly backlogged, and a pure rust
+          # binary that shells out to ffmpeg at runtime needs no Apple frameworks
+          # at build time beyond what zig's bundled SDK stubs provide.
           - target: x86_64-apple-darwin
-            os: macos-latest
+            os: ubuntu-24.04
+            zigbuild: true
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: ubuntu-24.04
+            zigbuild: true
           - target: x86_64-pc-windows-msvc
             os: windows-2022
     runs-on: ${{ matrix.os }}
@@ -53,9 +59,24 @@ jobs:
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         run: echo 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc' >> "$GITHUB_ENV"
       - name: Install Linux clipboard development libraries
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !matrix.zigbuild
         run: sudo apt-get update && sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libxi-dev libxtst-dev libxrandr-dev libxinerama-dev libxcursor-dev libxfixes-dev libxext-dev libxrender-dev libxss-dev libxkbcommon-dev
-      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Install zig
+        if: matrix.zigbuild
+        uses: mlugg/setup-zig@v2
+      - name: Install cargo-zigbuild
+        if: matrix.zigbuild
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: Build macOS binary (cross, zig linker)
+        if: matrix.zigbuild
+        env:
+          # apple silicon needs 11.0 at minimum; intel is happy with it too.
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: cargo zigbuild --release --locked --target ${{ matrix.target }}
+      - if: ${{ !matrix.zigbuild }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package Unix binary
         if: runner.os != 'Windows'
         shell: bash
