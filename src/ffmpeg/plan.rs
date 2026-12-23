@@ -1,6 +1,8 @@
 // domain model and pure encode planner.
 // i keep resolve_plan completely free of io so every copy vs re-encode decision is unit testable.
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::PlanError;
 use crate::ffmpeg::bitrate::{MIN_VIDEO_KBPS, target_video_bitrate};
 use crate::ffmpeg::hwaccel::Capabilities;
@@ -15,7 +17,7 @@ pub struct TimestampSec(pub f64);
 pub struct BitrateKbps(pub u32);
 
 /// crop rectangle in displayed source pixel space (after rotation is applied).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CropBox {
     pub x: u32,
     pub y: u32,
@@ -47,8 +49,221 @@ impl CropBox {
     }
 }
 
+/// one saved trim range for multi-segment export, stored as integer milliseconds
+/// so adding durations up never accumulates float error across a long segment list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeRange {
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+impl TimeRange {
+    /// shortest segment i allow. shorter than this and ffmpeg progress parsing gets silly.
+    pub const MIN_MS: u64 = 100;
+
+    /// builds a range from second timestamps, rounding to the nearest millisecond.
+    pub fn new(start_sec: f64, end_sec: f64) -> Option<Self> {
+        if !start_sec.is_finite() || !end_sec.is_finite() || start_sec < 0.0 || end_sec < 0.0 {
+            return None;
+        }
+        let start_ms = (start_sec * 1000.0).round() as u64;
+        let end_ms = (end_sec * 1000.0).round() as u64;
+        let range = Self { start_ms, end_ms };
+        range.is_valid().then_some(range)
+    }
+
+    /// true when the range is non-empty and at least `MIN_MS` long.
+    pub fn is_valid(self) -> bool {
+        self.end_ms > self.start_ms && self.end_ms - self.start_ms >= Self::MIN_MS
+    }
+
+    /// rejects ranges that escape the source or are too short to render.
+    pub fn validate(self, source_duration_sec: f64) -> Result<(), PlanError> {
+        if !self.is_valid() || !source_duration_sec.is_finite() || source_duration_sec <= 0.0 {
+            return Err(PlanError::InvalidDuration);
+        }
+        let source_ms = (source_duration_sec * 1000.0).round() as u64;
+        // i allow the end to round up to the exact source length, anything past it is a bug.
+        if self.end_ms > source_ms {
+            return Err(PlanError::InvalidDuration);
+        }
+        Ok(())
+    }
+
+    /// start in seconds for ffmpeg `-ss` and the timeline.
+    pub fn start_sec(self) -> f64 {
+        self.start_ms as f64 / 1000.0
+    }
+
+    /// end in seconds; the exclusive out-point of the range.
+    pub fn end_sec(self) -> f64 {
+        self.end_ms as f64 / 1000.0
+    }
+
+    /// duration in seconds, exact to the millisecond.
+    pub fn duration_sec(self) -> f64 {
+        (self.end_ms - self.start_ms) as f64 / 1000.0
+    }
+
+    /// true when the two ranges share any time. touching endpoints (end == start) are fine,
+    /// adjacent segments should concatenate cleanly without a gap or a double frame.
+    pub fn overlaps(self, other: Self) -> bool {
+        self.start_ms < other.end_ms && other.start_ms < self.end_ms
+    }
+}
+
+/// start/end pair derived from the primary trim points in `Settings`.
+pub fn primary_range(settings: &Settings) -> Option<TimeRange> {
+    TimeRange::new(settings.start.0, settings.end.0)
+}
+
+/// effective export ranges: the saved segment list when the user built one,
+/// otherwise the single primary trim. segments stay in user order so reorder
+/// keys mean something; overlap is rejected at edit time, not silently merged here.
+pub fn effective_ranges(settings: &Settings) -> Vec<TimeRange> {
+    if settings.segments.is_empty() {
+        primary_range(settings).map(|r| vec![r]).unwrap_or_default()
+    } else {
+        settings.segments.clone()
+    }
+}
+
+/// how trims get cut. fast keeps stream copy when possible; accurate always re-encodes
+/// so the out-point lands on the requested frame instead of the nearest keyframe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrimMode {
+    Fast,
+    Accurate,
+}
+
+impl TrimMode {
+    /// next mode for the settings row cycle.
+    pub fn next(self) -> Self {
+        match self {
+            TrimMode::Fast => TrimMode::Accurate,
+            TrimMode::Accurate => TrimMode::Fast,
+        }
+    }
+
+    /// lowercase label for the settings pane and config.
+    pub fn label(self) -> &'static str {
+        match self {
+            TrimMode::Fast => "fast",
+            TrimMode::Accurate => "accurate",
+        }
+    }
+
+    /// parses a trim mode name from config or a typed settings value.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "fast" | "copy" => Some(TrimMode::Fast),
+            "accurate" | "frame" => Some(TrimMode::Accurate),
+            _ => None,
+        }
+    }
+}
+
+/// user-selected video rotation applied on top of whatever the container metadata says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Rotation {
+    None,
+    Cw90,
+    Rot180,
+    Ccw90,
+}
+
+impl Rotation {
+    /// next rotation for the settings row cycle.
+    pub fn next(self) -> Self {
+        match self {
+            Rotation::None => Rotation::Cw90,
+            Rotation::Cw90 => Rotation::Rot180,
+            Rotation::Rot180 => Rotation::Ccw90,
+            Rotation::Ccw90 => Rotation::None,
+        }
+    }
+
+    /// lowercase label for the settings pane.
+    pub fn label(self) -> &'static str {
+        match self {
+            Rotation::None => "0°",
+            Rotation::Cw90 => "90° cw",
+            Rotation::Rot180 => "180°",
+            Rotation::Ccw90 => "90° ccw",
+        }
+    }
+
+    /// parses a rotation name from config or a typed settings value.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "0" | "none" | "off" => Some(Rotation::None),
+            "90" | "cw90" | "90cw" => Some(Rotation::Cw90),
+            "180" => Some(Rotation::Rot180),
+            "270" | "ccw90" | "90ccw" => Some(Rotation::Ccw90),
+            _ => None,
+        }
+    }
+
+    /// true for quarter turns, which swap width and height.
+    pub fn swaps_dimensions(self) -> bool {
+        matches!(self, Rotation::Cw90 | Rotation::Ccw90)
+    }
+}
+
+/// mirror flips applied after rotation in the filter chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Flip {
+    None,
+    Horizontal,
+    Vertical,
+    Both,
+}
+
+impl Flip {
+    /// next flip for the settings row cycle.
+    pub fn next(self) -> Self {
+        match self {
+            Flip::None => Flip::Horizontal,
+            Flip::Horizontal => Flip::Vertical,
+            Flip::Vertical => Flip::Both,
+            Flip::Both => Flip::None,
+        }
+    }
+
+    /// lowercase label for the settings pane.
+    pub fn label(self) -> &'static str {
+        match self {
+            Flip::None => "none",
+            Flip::Horizontal => "horiz",
+            Flip::Vertical => "vert",
+            Flip::Both => "both",
+        }
+    }
+
+    /// parses a flip name from config or a typed settings value.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "none" | "off" => Some(Flip::None),
+            "h" | "horizontal" | "hflip" => Some(Flip::Horizontal),
+            "v" | "vertical" | "vflip" => Some(Flip::Vertical),
+            "both" => Some(Flip::Both),
+            _ => None,
+        }
+    }
+}
+
+/// display dimensions after a user rotation. crop coordinates live in this
+/// post-transform space, so a quarter turn swaps the axes before clamping.
+pub fn transformed_dimensions(meta: &MediaMeta, rotation: Rotation) -> (u32, u32) {
+    if rotation.swaps_dimensions() {
+        (meta.height, meta.width)
+    } else {
+        (meta.width, meta.height)
+    }
+}
+
 /// output container formats supported by lazyframe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Container {
     Mp4,
     Mkv,
@@ -130,6 +345,20 @@ impl Container {
         }
     }
 
+    /// whether this container can stream-copy the given subtitle codec.
+    /// i only promise passthrough here; converting subrip to mov_text and friends
+    /// would need its own tested path, so incompatible tracks get dropped with a note.
+    pub fn accepts_subtitle_codec(self, codec: &str) -> bool {
+        match self {
+            Container::Mkv => !codec.is_empty(),
+            Container::Mp4 | Container::Mov => matches!(codec, "mov_text" | "webvtt"),
+            Container::Webm => codec == "webvtt",
+            Container::Gif | Container::Mp3 | Container::Flac | Container::Opus | Container::M4a => {
+                false
+            }
+        }
+    }
+
     /// default software encoder when re-encoding into this container.
     pub fn default_encoder(self) -> Encoder {
         match self {
@@ -152,7 +381,7 @@ impl Container {
 }
 
 /// concrete video encoder chosen for encoding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Encoder {
     X264,
     X265,
@@ -210,7 +439,7 @@ impl Encoder {
 }
 
 /// user-editable encoder selection in settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EncoderChoice {
     Auto,
     Copy,
@@ -255,7 +484,7 @@ pub enum RateControl {
 }
 
 /// output scale constraint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Scale {
     /// fix width, let ffmpeg pick an even height (`-2`).
     Width(u32),
@@ -326,6 +555,7 @@ pub enum AudioPlan {
         gain_db: Option<f32>,
         fade_in: Option<f64>,
         fade_out: Option<f64>,
+        loudnorm: bool,
     },
 }
 
@@ -340,6 +570,14 @@ pub struct EncodePlan {
     pub note: Option<String>,
     /// true when a target size was capped to the source video bitrate.
     pub capped_to_source: bool,
+    /// global ffprobe indices of subtitle streams to stream-copy into the output.
+    pub subtitles: Vec<u32>,
+    /// user rotation carried through so the argv builder can emit transpose filters.
+    pub rotation: Rotation,
+    /// user flips carried through for the same reason.
+    pub flip: Flip,
+    /// trim mode the plan was resolved under, kept for notes and the command inspector.
+    pub trim_mode: TrimMode,
 }
 
 impl EncodePlan {
@@ -387,6 +625,20 @@ pub struct Settings {
     pub gif_width: u32,
     /// set after user confirms rendering at the floor bitrate on a TargetTooSmall warning.
     pub allow_floor_bitrate: bool,
+    /// saved multi-segment ranges in user order. empty means "use start/end as the only range".
+    pub segments: Vec<TimeRange>,
+    /// export saved segments as separate files (false) or one concatenated file (true).
+    pub segment_concat: bool,
+    /// fast stream-copy trims vs accurate re-encoded trims.
+    pub trim_mode: TrimMode,
+    /// user video rotation on top of container display metadata.
+    pub rotation: Rotation,
+    /// user mirror flips.
+    pub flip: Flip,
+    /// stream-copy compatible subtitle tracks into the output when the container allows it.
+    pub keep_subtitles: bool,
+    /// single-pass loudness normalization (-16 LUFS) on the audio encode path.
+    pub loudnorm: bool,
 }
 
 impl Settings {
@@ -428,6 +680,10 @@ pub fn resolve_plan(
             strip_metadata: settings.strip_metadata,
             note,
             capped_to_source,
+            subtitles: Vec::new(),
+            rotation: settings.rotation,
+            flip: settings.flip,
+            trim_mode: settings.trim_mode,
         });
     }
 
@@ -436,13 +692,21 @@ pub fn resolve_plan(
         if settings.target_mb.is_some() {
             note = Some("target size ignored for gif".to_string());
         }
+        let (disp_w, disp_h) = transformed_dimensions(meta, settings.rotation);
         let width = match settings.scale {
             Some(Scale::Width(w)) | Some(Scale::Exact(w, _)) => Some(w),
             Some(Scale::Height(_)) => Some(settings.gif_width),
-            None => Some(meta.width.min(settings.gif_width).max(2)),
+            None => Some(disp_w.min(settings.gif_width).max(2)),
         };
         let fps = settings.fps.unwrap_or(settings.gif_fps).max(1);
-        let crop = settings.crop.map(|c| c.clamped_to(meta.width, meta.height));
+        let crop = settings.crop.map(|c| c.clamped_to(disp_w, disp_h));
+        // subtitles have nowhere to live in a gif; say so instead of dropping them quietly.
+        if settings.keep_subtitles
+            && meta.streams.iter().any(|s| s.kind == "subtitle")
+            && note.is_none()
+        {
+            note = Some("subtitles omitted for gif".to_string());
+        }
         return Ok(EncodePlan {
             container: Container::Gif,
             video: VideoPlan::Gif { width, crop, fps },
@@ -450,14 +714,25 @@ pub fn resolve_plan(
             strip_metadata: settings.strip_metadata,
             note,
             capped_to_source,
+            subtitles: Vec::new(),
+            rotation: settings.rotation,
+            flip: settings.flip,
+            trim_mode: settings.trim_mode,
         });
     }
 
-    let wants_copy = matches!(settings.encoder, EncoderChoice::Auto | EncoderChoice::Copy);
+    // accurate trims and user transforms both need decoded frames, so neither may stream-copy.
+    let accurate = settings.trim_mode == TrimMode::Accurate;
+    let has_transforms = settings.rotation != Rotation::None || settings.flip != Flip::None;
+    let wants_copy = matches!(settings.encoder, EncoderChoice::Auto | EncoderChoice::Copy)
+        && !accurate
+        && !has_transforms;
     let no_video_edits = settings.crop.is_none()
         && settings.scale.is_none()
         && settings.fps.is_none()
-        && settings.target_mb.is_none();
+        && settings.target_mb.is_none()
+        && !has_transforms
+        && !accurate;
 
     let src_vcodec = meta.video_codec.as_deref().unwrap_or("");
     let muxable = !src_vcodec.is_empty() && settings.container.accepts_video_codec(src_vcodec);
@@ -542,7 +817,8 @@ pub fn resolve_plan(
             RateControl::Crf(crf)
         };
 
-        let crop = settings.crop.map(|c| c.clamped_to(meta.width, meta.height));
+        let (disp_w, disp_h) = transformed_dimensions(meta, settings.rotation);
+        let crop = settings.crop.map(|c| c.clamped_to(disp_w, disp_h));
         VideoPlan::Encode {
             encoder,
             rate,
@@ -552,6 +828,18 @@ pub fn resolve_plan(
         }
     };
 
+    let (subtitles, dropped_subtitles) = resolve_subtitles(settings, meta, settings.container);
+    if note.is_none() {
+        if accurate && matches!(video, VideoPlan::Encode { .. }) {
+            note = Some("accurate trim re-encodes video".to_string());
+        } else if dropped_subtitles > 0 {
+            note = Some(format!(
+                "{dropped_subtitles} subtitle stream(s) dropped: {} cannot stream-copy them",
+                settings.container.as_str()
+            ));
+        }
+    }
+
     Ok(EncodePlan {
         container: settings.container,
         video,
@@ -559,6 +847,10 @@ pub fn resolve_plan(
         strip_metadata: settings.strip_metadata,
         note,
         capped_to_source,
+        subtitles,
+        rotation: settings.rotation,
+        flip: settings.flip,
+        trim_mode: settings.trim_mode,
     })
 }
 
@@ -575,7 +867,10 @@ fn resolve_audio(
     let has_gain = settings.gain_db.abs() > 0.01;
     let has_fade_in = settings.fade_in > 0.01;
     let has_fade_out = settings.fade_out > 0.01;
-    let needs_filter = has_gain || has_fade_in || has_fade_out;
+    let needs_filter = has_gain || has_fade_in || has_fade_out || settings.loudnorm;
+    // packet-level audio cuts land up to ~20ms off the requested boundary; in accurate
+    // mode i would rather pay one audio encode than ship a trim that is quietly late.
+    let accurate = settings.trim_mode == TrimMode::Accurate;
 
     let src_acodec = meta.audio_codec.as_deref().unwrap_or("");
     let target_codec = container.default_audio_codec();
@@ -588,7 +883,7 @@ fn resolve_audio(
         Container::Gif => false,
     };
 
-    if !container.is_audio_only() && !needs_filter && codec_compatible {
+    if !container.is_audio_only() && !needs_filter && codec_compatible && !accurate {
         return AudioPlan::Copy;
     }
 
@@ -598,5 +893,29 @@ fn resolve_audio(
         gain_db: has_gain.then_some(settings.gain_db),
         fade_in: has_fade_in.then_some(settings.fade_in),
         fade_out: has_fade_out.then_some(settings.fade_out),
+        loudnorm: settings.loudnorm,
     }
+}
+
+/// picks subtitle streams the container can stream-copy, returning (kept indices, dropped count).
+/// kept indices are global ffprobe stream indices for `-map 0:<index>`.
+fn resolve_subtitles(
+    settings: &Settings,
+    meta: &MediaMeta,
+    container: Container,
+) -> (Vec<u32>, usize) {
+    if !settings.keep_subtitles || container.is_audio_only() || container == Container::Gif {
+        return (Vec::new(), 0);
+    }
+    let mut kept = Vec::new();
+    let mut dropped = 0usize;
+    for stream in meta.streams.iter().filter(|s| s.kind == "subtitle") {
+        let codec = stream.codec.as_deref().unwrap_or("");
+        if container.accepts_subtitle_codec(codec) {
+            kept.push(stream.index);
+        } else {
+            dropped += 1;
+        }
+    }
+    (kept, dropped)
 }

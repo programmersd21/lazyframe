@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::Deserialize;
 
 use crate::error::AppError;
-use crate::ffmpeg::plan::{Container, EncoderChoice, Settings, TimestampSec};
+use crate::ffmpeg::plan::{
+    Container, EncoderChoice, Flip, Rotation, Settings, TimestampSec, TrimMode,
+};
 
 static CONFIG_TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -41,6 +43,9 @@ pub struct Config {
     pub coarse_step_sec: f64,
     pub headroom: f64,
     pub presets: Vec<SizePreset>,
+    pub trim_mode: TrimMode,
+    pub keep_subtitles: bool,
+    pub loudnorm: bool,
 }
 
 impl Default for Config {
@@ -64,6 +69,9 @@ impl Default for Config {
             scrub_debounce_ms: 70,
             coarse_step_sec: 5.0,
             headroom: 0.03,
+            trim_mode: TrimMode::Fast,
+            keep_subtitles: true,
+            loudnorm: false,
             presets: vec![
                 SizePreset {
                     label: "discord".into(),
@@ -212,6 +220,13 @@ impl Config {
             gif_fps: self.gif_fps,
             gif_width: self.gif_width,
             allow_floor_bitrate: false,
+            segments: Vec::new(),
+            segment_concat: false,
+            trim_mode: self.trim_mode,
+            rotation: Rotation::None,
+            flip: Flip::None,
+            keep_subtitles: self.keep_subtitles,
+            loudnorm: self.loudnorm,
         }
     }
 }
@@ -374,6 +389,18 @@ fn merge_defaults(cfg: &mut Config, val: toml::Value, warnings: &mut Vec<String>
             "frame_grab_format" => match v.as_str() {
                 Some(s) => cfg.frame_grab_format = s.to_string(),
                 None => warnings.push("config: defaults.frame_grab_format must be a string".into()),
+            },
+            "trim_mode" => match v.as_str().and_then(TrimMode::parse) {
+                Some(mode) => cfg.trim_mode = mode,
+                None => warnings.push("config: defaults.trim_mode must be fast or accurate".into()),
+            },
+            "keep_subtitles" => match v.as_bool() {
+                Some(b) => cfg.keep_subtitles = b,
+                None => warnings.push("config: defaults.keep_subtitles must be a bool".into()),
+            },
+            "loudnorm" => match v.as_bool() {
+                Some(b) => cfg.loudnorm = b,
+                None => warnings.push("config: defaults.loudnorm must be a bool".into()),
             },
             other => warnings.push(format!("config: unknown key defaults.{other}")),
         }

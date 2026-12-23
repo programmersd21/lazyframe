@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::ffmpeg::hwaccel::Capabilities;
 use crate::ffmpeg::plan::{
-    AudioCodec, AudioPlan, Container, EncodePlan, Encoder, RateControl, Scale, VideoPlan,
+    AudioCodec, AudioPlan, Container, EncodePlan, Encoder, Flip, RateControl, Rotation, Scale,
+    VideoPlan,
 };
 use crate::timecode::format_ffmpeg;
 
@@ -155,8 +156,17 @@ fn build_single(
         }
     }
 
-    // subtitle editing/preservation is not supported yet; never map streams implicitly.
-    argv.push("-sn".into());
+    // subtitles are stream-copied only when the planner proved the container can hold them;
+    // pass 1 writes to the null sink, so subtitle maps wait for the real pass.
+    if !is_pass1 {
+        for index in &plan.subtitles {
+            argv.push("-map".into());
+            argv.push(format!("0:{index}"));
+        }
+    }
+    if plan.subtitles.is_empty() {
+        argv.push("-sn".into());
+    }
     argv.push("-dn".into());
 
     // nuke gps tags before posting phone clips; nobody on the internet needs porch coordinates.
@@ -179,6 +189,8 @@ fn build_single(
         }
         VideoPlan::Gif { width, crop, fps } => {
             let mut chain: Vec<String> = Vec::new();
+            // transforms run first because crop coordinates are clamped in post-transform space.
+            chain.extend(transform_filters(plan.rotation, plan.flip));
             if let Some(c) = crop {
                 let c = c.even_aligned();
                 chain.push(format!("crop={}:{}:{}:{}", c.w, c.h, c.x, c.y));
@@ -206,6 +218,9 @@ fn build_single(
             fps,
         } => {
             let mut vf: Vec<String> = Vec::new();
+            // rotation/flips before crop: the planner clamps crop in post-transform dimensions,
+            // and ffmpeg would otherwise read old x/y against a rotated frame.
+            vf.extend(transform_filters(plan.rotation, plan.flip));
             if let Some(c) = crop {
                 let c = c.even_aligned();
                 vf.push(format!("crop={}:{}:{}:{}", c.w, c.h, c.x, c.y));
@@ -327,10 +342,16 @@ fn build_single(
                 gain_db,
                 fade_in,
                 fade_out,
+                loudnorm,
             } => {
                 let mut af: Vec<String> = Vec::new();
                 if let Some(db) = gain_db {
                     af.push(format!("volume={db:.1}dB"));
+                }
+                if *loudnorm {
+                    // single-pass dynamic loudnorm. measured two-pass would need a pre-analysis
+                    // render; i would rather ship one honest pass than fake the numbers.
+                    af.push("loudnorm=I=-16:TP=-1.5:LRA=11".into());
                 }
                 if let Some(d) = fade_in {
                     af.push(format!("afade=t=in:d={d:.3}"));
@@ -353,6 +374,11 @@ fn build_single(
             }
         }
 
+        if !plan.subtitles.is_empty() {
+            argv.push("-c:s".into());
+            argv.push("copy".into());
+        }
+
         // faststart moves the moov atom to the front so web players start before downloading all bytes.
         if matches!(plan.container, Container::Mp4 | Container::Mov) {
             argv.push("-movflags".into());
@@ -365,6 +391,67 @@ fn build_single(
     FfmpegCommand {
         argv,
         label: label.to_string(),
+        weight,
+    }
+}
+
+/// rotation/flip filters in application order. transpose=1 is 90° clockwise and
+/// transpose=2 is 90° counter-clockwise in ffmpeg's numbering, which i verified
+/// against testsrc rotations rather than trusting the man page order.
+fn transform_filters(rotation: Rotation, flip: Flip) -> Vec<String> {
+    let mut filters = Vec::new();
+    match rotation {
+        Rotation::None => {}
+        Rotation::Cw90 => filters.push("transpose=1".into()),
+        Rotation::Ccw90 => filters.push("transpose=2".into()),
+        // two flips compose to a half turn and avoid rotate=PI timing surprises in filters.
+        Rotation::Rot180 => {
+            filters.push("hflip".into());
+            filters.push("vflip".into());
+        }
+    }
+    match flip {
+        Flip::None => {}
+        Flip::Horizontal => filters.push("hflip".into()),
+        Flip::Vertical => filters.push("vflip".into()),
+        Flip::Both => {
+            filters.push("hflip".into());
+            filters.push("vflip".into());
+        }
+    }
+    filters
+}
+
+/// builds the concat-demuxer command that joins already-rendered segment files.
+/// segments were encoded with identical settings, so stream copy is safe here;
+/// `-safe 0` is required because part paths are absolute and live outside the cwd.
+pub fn build_concat_command(
+    list_path: &Path,
+    output: &Path,
+    weight: f64,
+) -> FfmpegCommand {
+    let mut argv: Vec<String> = Vec::with_capacity(14);
+    argv.push("ffmpeg".into());
+    argv.push("-hide_banner".into());
+    argv.push("-nostdin".into());
+    argv.push("-y".into());
+    argv.push("-progress".into());
+    argv.push("pipe:1".into());
+    argv.push("-nostats".into());
+    argv.push("-f".into());
+    argv.push("concat".into());
+    argv.push("-safe".into());
+    argv.push("0".into());
+    argv.push("-i".into());
+    argv.push(list_path.to_string_lossy().into_owned());
+    argv.push("-c".into());
+    argv.push("copy".into());
+    argv.push("-avoid_negative_ts".into());
+    argv.push("make_zero".into());
+    argv.push(output.to_string_lossy().into_owned());
+    FfmpegCommand {
+        argv,
+        label: "concat segments".into(),
         weight,
     }
 }

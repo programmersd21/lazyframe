@@ -51,6 +51,13 @@ fn base_settings() -> Settings {
         gif_fps: 15,
         gif_width: 480,
         allow_floor_bitrate: false,
+        segments: Vec::new(),
+        segment_concat: false,
+        trim_mode: lazyframe::ffmpeg::plan::TrimMode::Fast,
+        rotation: lazyframe::ffmpeg::plan::Rotation::None,
+        flip: lazyframe::ffmpeg::plan::Flip::None,
+        keep_subtitles: true,
+        loudnorm: false,
     }
 }
 
