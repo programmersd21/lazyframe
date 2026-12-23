@@ -217,6 +217,23 @@ impl RenderJob {
                     })
                 });
 
+                // A worker must always have a way to consume stdout. If taking the
+                // pipe fails, terminate/reap the child instead of leaving it blocked.
+                let Some(out_pipe) = stdout else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(handle) = stderr_handle {
+                        let _ = handle.join();
+                    }
+                    cleanup_paths(&temp_bg, passlog_bg.as_deref());
+                    let _ = tx.send(RenderEvent::Failed {
+                        reason: "ffmpeg progress output is unavailable".into(),
+                        stderr_tail: Vec::new(),
+                    });
+                    finished_bg.store(true, Ordering::SeqCst);
+                    return;
+                };
+
                 if let Ok(mut slot) = child_bg.lock() {
                     *slot = Some(child);
                 } else {
@@ -237,13 +254,21 @@ impl RenderJob {
                     let _ = child.kill();
                 }
 
-                if let Some(out_pipe) = stdout {
+                let mut progress_read_error = None;
+                {
                     let reader = BufReader::new(out_pipe);
                     let mut parser = ProgressParser::default();
-                    for line in reader.lines().map_while(Result::ok) {
+                    for line in reader.lines() {
                         if cancel_bg.load(Ordering::SeqCst) {
                             break;
                         }
+                        let line = match line {
+                            Ok(line) => line,
+                            Err(error) => {
+                                progress_read_error = Some(error.to_string());
+                                break;
+                            }
+                        };
                         if let Some(snap) = parser.feed_line(&line) {
                             let fraction = compute_fraction(
                                 done_weight,
@@ -273,7 +298,7 @@ impl RenderJob {
                 }
 
                 let mut taken_child = child_bg.lock().ok().and_then(|mut s| s.take());
-                if cancel_bg.load(Ordering::SeqCst) {
+                if cancel_bg.load(Ordering::SeqCst) || progress_read_error.is_some() {
                     if let Some(ref mut c) = taken_child {
                         let _ = c.kill();
                         let _ = c.wait();
@@ -282,7 +307,18 @@ impl RenderJob {
                         let _ = h.join();
                     }
                     cleanup_paths(&temp_bg, passlog_bg.as_deref());
-                    let _ = tx.send(RenderEvent::Cancelled);
+                    if let Some(reason) = progress_read_error {
+                        let stderr_tail: Vec<String> = tail
+                            .lock()
+                            .map(|b| b.iter().cloned().collect())
+                            .unwrap_or_default();
+                        let _ = tx.send(RenderEvent::Failed {
+                            reason: format!("failed to read ffmpeg progress: {reason}"),
+                            stderr_tail,
+                        });
+                    } else {
+                        let _ = tx.send(RenderEvent::Cancelled);
+                    }
                     finished_bg.store(true, Ordering::SeqCst);
                     return;
                 }
@@ -381,16 +417,14 @@ impl Drop for RenderJob {
     fn drop(&mut self) {
         if !self.finished.load(Ordering::SeqCst) {
             self.cancel();
-            // Reap the process before removing files it may still be writing.
-            if let Ok(mut slot) = self.child_slot.lock()
-                && let Some(mut child) = slot.take()
-            {
-                let _ = child.wait();
-            }
-            cleanup_paths(&self.temp_output, self.passlog_dir.as_deref());
         }
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
+        }
+        // The worker owns reaping. After it exits, no process can still write
+        // these paths, so Drop can safely perform a final idempotent cleanup.
+        if !self.finished.load(Ordering::SeqCst) {
+            cleanup_paths(&self.temp_output, self.passlog_dir.as_deref());
         }
     }
 }

@@ -221,7 +221,7 @@ impl App {
     pub fn settings_row_count(&self) -> usize {
         match self.settings_tab {
             SettingsTab::Encode => 8,
-            SettingsTab::Audio => 5,
+            SettingsTab::Audio => 6,
         }
     }
 
@@ -371,6 +371,34 @@ impl App {
                 4 => {
                     let step = if coarse { 1.0 } else { 0.25 };
                     self.edit(|s| s.fade_out = (s.fade_out + (dir as f64) * step).clamp(0.0, 30.0));
+                }
+                5 => {
+                    let count = self
+                        .meta
+                        .streams
+                        .iter()
+                        .filter(|stream| stream.kind == "audio")
+                        .count();
+                    if count == 0 {
+                        self.set_toast("input has no audio track", true);
+                        return;
+                    }
+                    let current = self.audio_stream as usize;
+                    let next = (current as i32 + dir).rem_euclid(count as i32) as u32;
+                    if next != self.audio_stream {
+                        self.undo_history.push(crate::app::state::EditSnapshot {
+                            settings: self.settings.clone(),
+                            audio_stream: self.audio_stream,
+                        });
+                        if self.undo_history.len() > MAX_UNDO {
+                            self.undo_history.remove(0);
+                        }
+                        self.redo_stack.clear();
+                        self.redo_history.clear();
+                        self.audio_stream = next;
+                        self.recompute_plan(true);
+                        self.dirty = true;
+                    }
                 }
                 _ => {}
             },

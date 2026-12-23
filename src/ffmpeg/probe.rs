@@ -26,6 +26,20 @@ pub struct MediaMeta {
     pub channels: Option<u32>,
     pub audio_bitrate_kbps: Option<u32>,
     pub format_name: String,
+    /// all streams reported by ffprobe, in file order, including streams the editor does not map.
+    pub streams: Vec<MediaStream>,
+}
+
+/// stream inventory entry used to make unsupported and omitted tracks visible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaStream {
+    /// global ffprobe stream index, suitable for FFmpeg `-map 0:<index>`.
+    pub index: u32,
+    pub kind: String,
+    pub codec: Option<String>,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub default: bool,
 }
 
 impl MediaMeta {
@@ -57,6 +71,7 @@ struct ProbeFormat {
 
 #[derive(Deserialize)]
 struct ProbeStream {
+    index: Option<u32>,
     codec_type: Option<String>,
     codec_name: Option<String>,
     width: Option<u32>,
@@ -71,6 +86,12 @@ struct ProbeStream {
     #[serde(default)]
     side_data_list: Vec<ProbeSideData>,
     tags: Option<ProbeTags>,
+    disposition: Option<ProbeDisposition>,
+}
+
+#[derive(Deserialize)]
+struct ProbeDisposition {
+    default: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +102,8 @@ struct ProbeSideData {
 #[derive(Deserialize)]
 struct ProbeTags {
     rotate: Option<String>,
+    language: Option<String>,
+    title: Option<String>,
 }
 
 /// runs ffprobe on `path` and parses the json output into `MediaMeta`.
@@ -138,6 +161,27 @@ pub fn probe_file(path: &Path) -> Result<MediaMeta, AppError> {
         .streams
         .iter()
         .find(|s| s.codec_type.as_deref() == Some("audio"));
+
+    let streams = root
+        .streams
+        .iter()
+        .enumerate()
+        .map(|(ordinal, stream)| MediaStream {
+            index: stream.index.unwrap_or(ordinal as u32),
+            kind: stream
+                .codec_type
+                .clone()
+                .unwrap_or_else(|| "unknown".into()),
+            codec: stream.codec_name.clone(),
+            language: stream.tags.as_ref().and_then(|tags| tags.language.clone()),
+            title: stream.tags.as_ref().and_then(|tags| tags.title.clone()),
+            default: stream
+                .disposition
+                .as_ref()
+                .and_then(|disposition| disposition.default)
+                .is_some_and(|value| value != 0),
+        })
+        .collect();
 
     if video.is_none() && audio.is_none() {
         return Err(AppError::Probe("no video or audio stream found".into()));
@@ -213,6 +257,7 @@ pub fn probe_file(path: &Path) -> Result<MediaMeta, AppError> {
         format_name: format
             .and_then(|f| f.format_name.clone())
             .unwrap_or_else(|| "unknown".into()),
+        streams,
     })
 }
 

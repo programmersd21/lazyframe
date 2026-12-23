@@ -38,6 +38,7 @@ mouse support depends on the terminal or multiplexer forwarding xterm mouse repo
 | settings | `n` | type an exact value when supported by the selected row |
 | settings | `d` / `m` | cycle target-size presets / toggle metadata stripping |
 | settings | `e` / `a` | select encode / audio tab |
+| settings · audio | `h` / `l` | select the default or another detected audio stream |
 | command inspector | `y` | copy the complete command to the clipboard |
 | command inspector | `j` / `k`, arrows, mouse wheel | scroll the wrapped command |
 | command inspector | `PgUp` / `PgDn`, `Home` / `End` | page or jump through a long command |

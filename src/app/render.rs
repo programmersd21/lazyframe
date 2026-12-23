@@ -1,4 +1,5 @@
 use super::*;
+use crate::ffmpeg::args::build_commands_with_audio_stream;
 use crate::ffmpeg::plan::{RateControl, VideoPlan};
 use crate::ffmpeg::runner::{RenderEvent, RenderJob};
 
@@ -55,7 +56,7 @@ impl App {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.settings.container.as_str().into());
         // A per-render name prevents two app instances (or a stale crashed render) from
-        // writing the same temporary file. Keep it beside the destination for atomic rename.
+        // writing the same temporary file. Keep it beside the destination for finalization.
         let temp_output = parent.join(format!(
             ".{stem}.lazyframe-{}-{}.part.{ext}",
             std::process::id(),
@@ -70,8 +71,18 @@ impl App {
             }
         );
         let passlog_dir = if is_two_pass {
-            let dir = std::env::temp_dir().join(format!("lazyframe-2pass-{}", std::process::id()));
-            let _ = std::fs::create_dir_all(&dir);
+            let dir = std::env::temp_dir().join(format!(
+                "lazyframe-2pass-{}-{}",
+                std::process::id(),
+                render_nonce()
+            ));
+            if let Err(error) = std::fs::create_dir(&dir) {
+                self.set_toast(
+                    format!("cannot create two-pass work directory: {error}"),
+                    true,
+                );
+                return;
+            }
             Some(dir)
         } else {
             None
@@ -87,7 +98,7 @@ impl App {
             passlog_prefix,
             caps: &self.caps,
         };
-        let cmds = build_commands(&plan, &spec);
+        let cmds = build_commands_with_audio_stream(&plan, &spec, self.audio_stream);
         self.render_outcome = None;
         self.render_progress = Some(RenderProgress {
             fraction: 0.0,

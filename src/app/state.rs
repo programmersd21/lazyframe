@@ -43,6 +43,12 @@ pub struct Toast {
     pub until: Instant,
 }
 
+#[derive(Clone)]
+pub(crate) struct EditSnapshot {
+    pub settings: Settings,
+    pub audio_stream: u32,
+}
+
 /// main application state owned by the tui loop.
 pub struct App {
     pub input_path: PathBuf,
@@ -51,6 +57,8 @@ pub struct App {
     pub caps: Capabilities,
     pub config: Config,
     pub settings: Settings,
+    /// zero-based ordinal among input audio streams, owned separately from public Settings.
+    pub audio_stream: u32,
     pub plan: Result<EncodePlan, PlanError>,
     pub commands: Vec<FfmpegCommand>,
     pub prev_argv_tokens: Vec<String>,
@@ -84,6 +92,8 @@ pub struct App {
     pub prompt: Option<Prompt>,
     pub undo_stack: Vec<Settings>,
     pub redo_stack: Vec<Settings>,
+    pub(crate) undo_history: Vec<EditSnapshot>,
+    pub(crate) redo_history: Vec<EditSnapshot>,
     pub keyframes: Vec<f64>,
     pub keyframes_ready: bool,
     pub kf_rx: Option<crate::media::task::BackgroundTask<Vec<f64>>>,

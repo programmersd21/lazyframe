@@ -10,6 +10,8 @@ ffmpeg's `-progress pipe:1` output includes `out_time_us`. the parser prefers th
 
 all ffmpeg worker commands use argument vectors and `-nostdin`; user paths are passed as individual process arguments. waveform data is returned only after stdout is fully drained and ffmpeg exits successfully.
 
+the probe records all stream indices, types, codecs, language/title tags, and default dispositions. exports map the selected audio stream by its zero-based audio ordinal (not the global ffprobe index); an unavailable saved selection falls back to the first track and adds a plan note. subtitle streams are inventoried for the UI but are currently omitted from exports; this limitation is documented in the README.
+
 ## seeking and stream copy
 
 input seeking uses `-ss` before `-i` for faster seeking. with stream copy, `-avoid_negative_ts make_zero` helps normalize timestamps after seeking. stream-copy trim points may be constrained by source keyframes; they are not frame-accurate cuts.

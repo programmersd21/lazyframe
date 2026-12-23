@@ -83,7 +83,7 @@ fn probe(path: &Path) -> serde_json::Value {
             "-v",
             "error",
             "-show_entries",
-            "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames:stream_side_data=rotation",
+            "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames:stream_side_data=rotation:stream_tags=language,title",
             "-of",
             "json",
         ])
@@ -276,6 +276,29 @@ fn failed_render_does_not_install_output() {
 }
 
 #[test]
+fn missing_render_executable_reports_failure_and_cleans_temporary_output() {
+    let dir = TestDir::new();
+    let temporary = dir.path("temporary.mkv");
+    let output = dir.path("output.mkv");
+    let job = RenderJob::spawn(
+        vec![command(vec![
+            dir.path("missing-ffmpeg").to_string_lossy().into_owned(),
+            "-version".into(),
+        ])],
+        temporary.clone(),
+        output.clone(),
+        None,
+        1.0,
+    );
+
+    let event = wait_for_event(&job);
+    assert!(matches!(event, RenderEvent::Failed { .. }));
+    drop(job);
+    assert!(!temporary.exists());
+    assert!(!output.exists());
+}
+
+#[test]
 fn render_never_overwrites_existing_output() {
     if !ffmpeg_available() {
         eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
@@ -364,6 +387,40 @@ fn cancelled_render_reaps_child_and_cleans_temporary_output() {
 }
 
 #[test]
+fn dropping_active_render_cancels_and_cleans_up() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    let dir = TestDir::new();
+    let temporary = dir.path("temporary.mkv");
+    let output = dir.path("output.mkv");
+    let job = RenderJob::spawn(
+        vec![command(vec![
+            "ffmpeg".into(),
+            "-hide_banner".into(),
+            "-re".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "testsrc2=size=640x360:rate=30:duration=60".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            temporary.to_string_lossy().into_owned(),
+        ])],
+        temporary.clone(),
+        output.clone(),
+        None,
+        60.0,
+    );
+    let started = Instant::now();
+    drop(job);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(!temporary.exists());
+    assert!(!output.exists());
+}
+
+#[test]
 fn media_scans_return_keyframes_and_bounded_waveform_data() {
     if !ffmpeg_available() {
         eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
@@ -411,6 +468,124 @@ fn media_scans_return_keyframes_and_bounded_waveform_data() {
     assert!(!keyframes.is_empty());
     assert_eq!(waveform.len(), WAVEFORM_BUCKETS);
     assert!(waveform.iter().any(|peak| *peak > 0.0));
+}
+
+#[test]
+fn probe_inventories_multiple_audio_streams_and_subtitles() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    let dir = TestDir::new();
+    let input = dir.path("tracks.mkv");
+    let subtitle = dir.path("subtitle.srt");
+    fs::write(&subtitle, "1\n00:00:00,000 --> 00:00:00,800\ntrack test\n")
+        .expect("write subtitle fixture");
+    let status = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:duration=1",
+            "-i",
+        ])
+        .arg(&subtitle)
+        .args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-map",
+            "2:a:0",
+            "-map",
+            "3:s:0",
+            "-metadata:s:a:0",
+            "language=eng",
+            "-metadata:s:a:1",
+            "language=fra",
+            "-metadata:s:a:1",
+            "title=French",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "flac",
+            "-c:s",
+            "srt",
+        ])
+        .arg(&input)
+        .status()
+        .expect("generate multi-stream fixture");
+    assert!(status.success());
+    let metadata = probe_file(&input).expect("probe multi-stream fixture");
+    assert_eq!(
+        metadata
+            .streams
+            .iter()
+            .filter(|stream| stream.kind == "audio")
+            .count(),
+        2
+    );
+    assert_eq!(
+        metadata
+            .streams
+            .iter()
+            .filter(|stream| stream.kind == "subtitle")
+            .count(),
+        1
+    );
+
+    let output = dir.path("selected-track.mkv");
+    let settings = settings_for(&metadata);
+    let caps = Capabilities::default();
+    let plan = resolve_plan(&settings, &metadata, &caps).expect("resolve track plan");
+    let spec = RenderSpec {
+        input: &input,
+        output: &dir.path("selected-track.part.mkv"),
+        start_sec: settings.start.0,
+        duration_sec: settings.duration_sec(),
+        source_pix_fmt: metadata.pix_fmt.as_deref(),
+        passlog_prefix: None,
+        caps: &caps,
+    };
+    let commands = lazyframe::ffmpeg::args::build_commands_with_audio_stream(&plan, &spec, 1);
+    let temporary = spec.output.to_path_buf();
+    let job = RenderJob::spawn(
+        commands,
+        temporary,
+        output.clone(),
+        None,
+        settings.duration_sec(),
+    );
+    let event = wait_for_event(&job);
+    assert!(matches!(event, RenderEvent::Finished { .. }));
+    let rendered = probe(&output);
+    let streams = rendered["streams"].as_array().expect("rendered streams");
+    assert_eq!(
+        streams
+            .iter()
+            .filter(|stream| stream["codec_type"] == "audio")
+            .count(),
+        1
+    );
+    assert_eq!(
+        streams
+            .iter()
+            .find(|stream| stream["codec_type"] == "audio")
+            .and_then(|stream| stream["tags"]["language"].as_str()),
+        Some("fra")
+    );
 }
 
 #[test]

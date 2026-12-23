@@ -85,17 +85,12 @@ impl Default for Config {
 impl Config {
     /// resolves the default config path using `$XDG_CONFIG_HOME` or `$HOME/.config`.
     pub fn default_path() -> Option<PathBuf> {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-            && !xdg.is_empty()
-        {
-            return Some(PathBuf::from(xdg).join("lazyframe").join("config.toml"));
-        }
-        let home = std::env::var("HOME").ok()?;
-        Some(
-            PathBuf::from(home)
-                .join(".config")
-                .join("lazyframe")
-                .join("config.toml"),
+        default_path_for(
+            ConfigPlatform::current(),
+            std::env::var_os("HOME").as_deref(),
+            std::env::var_os("APPDATA").as_deref(),
+            std::env::var_os("USERPROFILE").as_deref(),
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
         )
     }
 
@@ -219,6 +214,51 @@ impl Config {
             allow_floor_bitrate: false,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum ConfigPlatform {
+    Linux,
+    MacOs,
+    Windows,
+    Other,
+}
+
+impl ConfigPlatform {
+    fn current() -> Self {
+        if cfg!(target_os = "windows") {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(target_os = "linux") {
+            Self::Linux
+        } else {
+            Self::Other
+        }
+    }
+}
+
+fn default_path_for(
+    platform: ConfigPlatform,
+    home: Option<&std::ffi::OsStr>,
+    appdata: Option<&std::ffi::OsStr>,
+    user_profile: Option<&std::ffi::OsStr>,
+    xdg: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let platform_root = match platform {
+        ConfigPlatform::Windows => appdata.map(PathBuf::from).or_else(|| {
+            user_profile.map(|path| PathBuf::from(path).join("AppData").join("Roaming"))
+        }),
+        ConfigPlatform::MacOs => home
+            .map(PathBuf::from)
+            .map(|root| root.join("Library").join("Application Support")),
+        ConfigPlatform::Linux => xdg
+            .map(PathBuf::from)
+            .filter(|root| !root.as_os_str().is_empty())
+            .or_else(|| home.map(PathBuf::from).map(|root| root.join(".config"))),
+        ConfigPlatform::Other => home.map(PathBuf::from).map(|root| root.join(".config")),
+    }?;
+    Some(platform_root.join("lazyframe").join("config.toml"))
 }
 
 /// parses a toml string onto default config values, collecting warnings for unknown keys or bad types.
@@ -428,11 +468,69 @@ fn merge_size(cfg: &mut Config, val: toml::Value, warnings: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::Config;
+    use super::{Config, ConfigPlatform, default_path_for};
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_ID: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn default_config_path_uses_linux_xdg_or_home_convention() {
+        assert_eq!(
+            default_path_for(
+                ConfigPlatform::Linux,
+                Some(std::ffi::OsStr::new("/home/test")),
+                None,
+                None,
+                Some(std::ffi::OsStr::new("/tmp/config"))
+            ),
+            Some(std::path::PathBuf::from(
+                "/tmp/config/lazyframe/config.toml"
+            ))
+        );
+        assert_eq!(
+            default_path_for(
+                ConfigPlatform::Linux,
+                Some(std::ffi::OsStr::new("/home/test")),
+                None,
+                None,
+                None
+            ),
+            Some(std::path::PathBuf::from(
+                "/home/test/.config/lazyframe/config.toml"
+            ))
+        );
+    }
+
+    #[test]
+    fn default_config_path_uses_platform_specific_locations() {
+        assert_eq!(
+            default_path_for(
+                ConfigPlatform::Windows,
+                None,
+                Some(std::ffi::OsStr::new("C:\\Users\\test\\AppData\\Roaming")),
+                None,
+                Some(std::ffi::OsStr::new("C:\\xdg"))
+            ),
+            Some(
+                std::path::PathBuf::from("C:\\Users\\test\\AppData\\Roaming")
+                    .join("lazyframe")
+                    .join("config.toml")
+            )
+        );
+        assert_eq!(
+            default_path_for(
+                ConfigPlatform::MacOs,
+                Some(std::ffi::OsStr::new("/Users/test")),
+                None,
+                None,
+                Some(std::ffi::OsStr::new("/xdg"))
+            ),
+            Some(std::path::PathBuf::from(
+                "/Users/test/Library/Application Support/lazyframe/config.toml"
+            ))
+        );
+    }
 
     fn config_path() -> (std::path::PathBuf, std::path::PathBuf) {
         let root = std::env::temp_dir().join(format!(

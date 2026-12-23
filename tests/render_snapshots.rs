@@ -27,6 +27,7 @@ fn fake_app() -> App {
         channels: Some(2),
         audio_bitrate_kbps: Some(128),
         format_name: "mp4".into(),
+        streams: Vec::new(),
     };
     App::new(
         PathBuf::from("clip.mp4"),

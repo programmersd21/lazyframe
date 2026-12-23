@@ -25,6 +25,7 @@ fn sample_meta() -> MediaMeta {
         channels: Some(2),
         audio_bitrate_kbps: Some(128),
         format_name: "mov,mp4".into(),
+        streams: Vec::new(),
     }
 }
 
@@ -81,6 +82,50 @@ fn stream_copy_is_default_when_no_edits() {
     assert_eq!(cmds.len(), 1);
     assert!(cmds[0].windows(2).any(|w| w == ["-c:v", "copy"]));
     assert!(cmds[0].windows(2).any(|w| w == ["-c:a", "copy"]));
+}
+
+#[test]
+fn selected_audio_stream_is_mapped_explicitly() {
+    let settings = base_settings();
+    let mut meta = sample_meta();
+    meta.streams = vec![
+        lazyframe::ffmpeg::probe::MediaStream {
+            index: 0,
+            kind: "audio".into(),
+            codec: Some("aac".into()),
+            language: None,
+            title: None,
+            default: true,
+        },
+        lazyframe::ffmpeg::probe::MediaStream {
+            index: 1,
+            kind: "audio".into(),
+            codec: Some("aac".into()),
+            language: None,
+            title: None,
+            default: false,
+        },
+    ];
+    let plan = resolve_plan(&settings, &meta, &Capabilities::default()).expect("plan");
+    let caps = Capabilities::default();
+    let spec = RenderSpec {
+        input: Path::new("in.mp4"),
+        output: Path::new("out.mp4"),
+        start_sec: 10.0,
+        duration_sec: 10.0,
+        source_pix_fmt: meta.pix_fmt.as_deref(),
+        passlog_prefix: None,
+        caps: &caps,
+    };
+    let commands = lazyframe::ffmpeg::args::build_commands_with_audio_stream(&plan, &spec, 1)
+        .into_iter()
+        .map(|command| command.argv)
+        .collect::<Vec<_>>();
+    assert!(
+        commands[0]
+            .windows(2)
+            .any(|args| args == ["-map", "0:a:1?"])
+    );
 }
 
 #[test]

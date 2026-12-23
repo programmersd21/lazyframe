@@ -40,6 +40,16 @@ pub fn null_device() -> &'static str {
 
 /// builds one command for single-pass plans and two commands for two-pass plans.
 pub fn build_commands(plan: &EncodePlan, spec: &RenderSpec<'_>) -> Vec<FfmpegCommand> {
+    build_commands_with_audio_stream(plan, spec, 0)
+}
+
+/// builds commands using a zero-based audio stream ordinal while preserving `build_commands`'s
+/// original public API and first-stream default.
+pub fn build_commands_with_audio_stream(
+    plan: &EncodePlan,
+    spec: &RenderSpec<'_>,
+    audio_stream: u32,
+) -> Vec<FfmpegCommand> {
     let is_two_pass = matches!(
         plan.video,
         VideoPlan::Encode {
@@ -54,11 +64,25 @@ pub fn build_commands(plan: &EncodePlan, spec: &RenderSpec<'_>) -> Vec<FfmpegCom
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "/tmp/lf2pass".to_string());
-        let p1 = build_single(plan, spec, Some((1, &prefix)), 0.5, "pass 1/2");
-        let p2 = build_single(plan, spec, Some((2, &prefix)), 0.5, "pass 2/2");
+        let p1 = build_single(
+            plan,
+            spec,
+            Some((1, &prefix)),
+            0.5,
+            "pass 1/2",
+            audio_stream,
+        );
+        let p2 = build_single(
+            plan,
+            spec,
+            Some((2, &prefix)),
+            0.5,
+            "pass 2/2",
+            audio_stream,
+        );
         vec![p1, p2]
     } else {
-        vec![build_single(plan, spec, None, 1.0, "render")]
+        vec![build_single(plan, spec, None, 1.0, "render", audio_stream)]
     }
 }
 
@@ -68,6 +92,7 @@ fn build_single(
     pass: Option<(u8, &str)>,
     weight: f64,
     label: &str,
+    audio_stream: u32,
 ) -> FfmpegCommand {
     let mut argv: Vec<String> = Vec::with_capacity(48);
     argv.push("ffmpeg".into());
@@ -117,7 +142,7 @@ fn build_single(
         // drop video stream explicitly for audio-only containers.
         argv.push("-vn".into());
         argv.push("-map".into());
-        argv.push("0:a:0?".into());
+        argv.push(format!("0:a:{audio_stream}?"));
     } else if matches!(plan.video, VideoPlan::Gif { .. }) {
         argv.push("-map".into());
         argv.push("[gif]".into());
@@ -126,11 +151,11 @@ fn build_single(
         argv.push("0:v:0".into());
         if !is_pass1 {
             argv.push("-map".into());
-            argv.push("0:a:0?".into());
+            argv.push(format!("0:a:{audio_stream}?"));
         }
     }
 
-    // drop subtitle and data streams in v1 so muxers do not choke on exotic tracks.
+    // subtitle editing/preservation is not supported yet; never map streams implicitly.
     argv.push("-sn".into());
     argv.push("-dn".into());
 

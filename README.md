@@ -22,7 +22,7 @@
 - fast stream-copy trims when the selected edits and output format allow it.
 - crop, scale, frame-rate, audio, and target-size controls.
 - gif export with palette generation for cleaner colors.
-- live preview, timeline scrubbing, waveform, and render progress.
+- live preview, timeline scrubbing, waveform, audio-track selection, and render progress.
 - a single-line command preview and scrollable full-command inspector with clipboard copy, plus undo/redo and configurable themes.
 - local processing through ffmpeg; no network access or telemetry.
 - render output is written to a temporary sibling file and installed only after ffmpeg succeeds. existing destinations are never silently replaced.
@@ -89,6 +89,7 @@ scrub through the media, inspect its waveform, and set trim points.
 
 ## tips and tricks
 
+- on the audio settings tab, select the `track` row and use `h`/`l` to choose the default or another detected audio stream.
 - press `?` in the app to see the complete, context-aware keyboard reference.
 - use `1`, `2`, and `3` to jump straight to preview, settings, and timeline; `Tab` also cycles focus.
 - for precise trimming, seek to each boundary and press `i` for the in-point and `o` for the out-point. use `I` and `O` to reset them.
@@ -128,7 +129,7 @@ the optional configuration file is read from `$XDG_CONFIG_HOME/lazyframe/config.
 
 ## scope
 
-lazyframe focuses on single-file, everyday conversions and edits. it does not currently support subtitles, batch queues, multi-track editing, custom filter chains, or automatic updates.
+lazyframe focuses on single-file, everyday conversions and edits. it inventories subtitle streams but currently drops them during export; audio-track selection is supported. it does not currently support subtitle editing, batch queues, multi-clip timelines, custom filter chains, or automatic updates.
 
 ## license
 

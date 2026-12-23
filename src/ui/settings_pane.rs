@@ -227,12 +227,27 @@ fn push_divider(width: usize, pal: &crate::theme::Palette, out: &mut Vec<Line<'s
 fn build_audio_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
     let pal = app.palette();
     let focused = app.focus == Focus::Settings;
-    let rows: [(&str, String); 5] = [
+    let audio_stream_count = app
+        .meta
+        .streams
+        .iter()
+        .filter(|stream| stream.kind == "audio")
+        .count();
+    let audio_stream_value = format!("{}", app.audio_stream.saturating_add(1));
+    let rows: [(&str, String); 6] = [
         ("mute", if app.settings.mute { "yes" } else { "no" }.into()),
         ("bitrate", format!("{}k", app.settings.audio_bitrate_kbps)),
         ("gain", format!("{:+.1}db", app.settings.gain_db)),
         ("fade in", format!("{:.2}s", app.settings.fade_in)),
         ("fade out", format!("{:.2}s", app.settings.fade_out)),
+        (
+            "track",
+            if audio_stream_count == 0 {
+                "none".into()
+            } else {
+                audio_stream_value
+            },
+        ),
     ];
 
     for (idx, (label, val)) in rows.into_iter().enumerate() {

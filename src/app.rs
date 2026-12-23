@@ -20,7 +20,7 @@ use crate::action::{Action, Focus, SettingsTab};
 use crate::clipboard;
 use crate::config::Config;
 use crate::error::PlanError;
-use crate::ffmpeg::args::{FfmpegCommand, RenderSpec, build_commands};
+use crate::ffmpeg::args::{FfmpegCommand, RenderSpec};
 use crate::ffmpeg::hwaccel::Capabilities;
 use crate::ffmpeg::plan::{
     Container, CropBox, EncodePlan, Encoder, EncoderChoice, Scale, Settings, TimestampSec,
@@ -99,6 +99,7 @@ impl App {
             caps,
             config,
             settings,
+            audio_stream: 0,
             plan: Err(PlanError::InvalidDuration),
             commands: Vec::new(),
             prev_argv_tokens: Vec::new(),
@@ -141,6 +142,8 @@ impl App {
             prompt: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            undo_history: Vec::new(),
+            redo_history: Vec::new(),
             keyframes: Vec::new(),
             keyframes_ready: false,
             kf_rx: None,
@@ -201,11 +204,16 @@ impl App {
         if self.settings != before {
             self.floor_armed = false;
             self.settings.allow_floor_bitrate = false;
+            self.undo_history.push(state::EditSnapshot {
+                settings: before.clone(),
+                audio_stream: self.audio_stream,
+            });
             self.undo_stack.push(before);
-            if self.undo_stack.len() > MAX_UNDO {
-                self.undo_stack.remove(0);
+            if self.undo_history.len() > MAX_UNDO {
+                self.undo_history.remove(0);
             }
             self.redo_stack.clear();
+            self.redo_history.clear();
             self.recompute_plan(true);
             self.refresh_overlay_from_cache();
             self.dirty = true;
@@ -226,7 +234,11 @@ impl App {
                 passlog_prefix: None,
                 caps: &self.caps,
             };
-            self.commands = build_commands(plan, &spec);
+            self.commands = crate::ffmpeg::args::build_commands_with_audio_stream(
+                plan,
+                &spec,
+                self.audio_stream,
+            );
             let display_argv = self
                 .commands
                 .last()

@@ -2,6 +2,24 @@
 
 notable user-facing changes are recorded here. versions follow the [Semantic Versioning](https://semver.org/) format.
 
+## [1.3.0] - 2026-12-23
+
+### fixed
+
+- isolated two-pass encoding statistics in a unique directory for each render, preventing simultaneous renders in one application from sharing or deleting each other's pass logs.
+- report and stop cleanly when the exclusive two-pass work directory cannot be created.
+- inventory audio and subtitle streams and let users select the audio track exported by FFmpeg.
+- ensure render cancellation and drop use one child-process reaper, avoiding a shutdown wait race.
+- resolve default configuration paths using Linux XDG, macOS Application Support, or Windows APPDATA conventions.
+- report render progress pipe errors as failures and clean up their temporary outputs.
+- preserve the existing public `build_commands` API while adding app-level audio-track selection.
+- keep subtitle streams explicitly omitted from renders; subtitle preservation remains deferred until supported codecs and timing cases have broader coverage.
+
+### verification
+
+- Linux x86_64: `cargo fmt --all -- --check`, strict Clippy, all 68 tests, and `cargo build --release` passed with Rust 1.100.1 and FFmpeg/ffprobe n9.1.
+- real FFmpeg tests verified selection of the second audio stream by its distinct language tag; macOS and Windows builds and runtime remain unverified.
+
 ## [1.2.0] - 2026-12-19
 
 ### changed
@@ -60,3 +78,4 @@ initial release.
 [1.0.0]: https://github.com/programmersd21/lazyframe/releases/tag/v1.0.0
 [1.1.0]: https://github.com/programmersd21/lazyframe/releases/tag/v1.1.0
 [1.2.0]: https://github.com/programmersd21/lazyframe/releases/tag/v1.2.0
+[1.3.0]: https://github.com/programmersd21/lazyframe/releases/tag/v1.3.0

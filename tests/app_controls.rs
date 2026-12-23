@@ -33,6 +33,7 @@ fn fake_app() -> App {
         channels: Some(2),
         audio_bitrate_kbps: Some(128),
         format_name: "mp4".into(),
+        streams: Vec::new(),
     };
     App::new(
         PathBuf::from("clip.mp4"),
@@ -92,6 +93,130 @@ fn size_preset_cycle_starts_from_the_current_target_value() {
 
     app.handle_action(Action::SettingsCyclePreset);
     assert_eq!(app.settings.target_mb, Some(9.5));
+}
+
+#[test]
+fn audio_track_row_cycles_and_undoes_selection() {
+    let mut app = fake_app();
+    app.meta.streams = vec![
+        lazyframe::ffmpeg::probe::MediaStream {
+            index: 0,
+            kind: "audio".into(),
+            codec: Some("aac".into()),
+            language: None,
+            title: None,
+            default: true,
+        },
+        lazyframe::ffmpeg::probe::MediaStream {
+            index: 1,
+            kind: "audio".into(),
+            codec: Some("aac".into()),
+            language: Some("fra".into()),
+            title: Some("French".into()),
+            default: false,
+        },
+    ];
+    app.focus = Focus::Settings;
+    app.settings_tab = lazyframe::action::SettingsTab::Audio;
+    app.settings_row = 5;
+    app.handle_action(Action::SettingsChange(1));
+    assert_eq!(app.audio_stream, 1);
+    app.handle_action(Action::Undo);
+    assert_eq!(app.audio_stream, 0);
+    app.handle_action(Action::Redo);
+    assert_eq!(app.audio_stream, 1);
+}
+
+#[test]
+fn mixed_audio_and_settings_edits_undo_and_redo_in_order() {
+    let mut app = fake_app();
+    app.meta.streams = vec![
+        lazyframe::ffmpeg::probe::MediaStream {
+            index: 0,
+            kind: "audio".into(),
+            codec: Some("aac".into()),
+            language: None,
+            title: None,
+            default: true,
+        },
+        lazyframe::ffmpeg::probe::MediaStream {
+            index: 1,
+            kind: "audio".into(),
+            codec: Some("aac".into()),
+            language: None,
+            title: None,
+            default: false,
+        },
+    ];
+    app.focus = Focus::Settings;
+    app.settings_tab = lazyframe::action::SettingsTab::Audio;
+    app.settings_row = 5;
+    app.handle_action(Action::SettingsChange(1));
+    app.settings_row = 1;
+    app.handle_action(Action::SettingsChange(1));
+    assert_eq!(app.audio_stream, 1);
+    assert_eq!(app.settings.audio_bitrate_kbps, 160);
+    app.handle_action(Action::Undo);
+    assert_eq!(app.settings.audio_bitrate_kbps, 128);
+    assert_eq!(app.audio_stream, 1);
+    app.handle_action(Action::Undo);
+    assert_eq!(app.audio_stream, 0);
+    app.handle_action(Action::Redo);
+    assert_eq!(app.audio_stream, 1);
+    app.handle_action(Action::Redo);
+    assert_eq!(app.settings.audio_bitrate_kbps, 160);
+}
+
+#[test]
+fn undo_history_is_bounded_across_mixed_edits() {
+    let mut app = fake_app();
+    app.meta.streams = vec![
+        lazyframe::ffmpeg::probe::MediaStream {
+            index: 0,
+            kind: "audio".into(),
+            codec: Some("aac".into()),
+            language: None,
+            title: None,
+            default: true,
+        },
+        lazyframe::ffmpeg::probe::MediaStream {
+            index: 1,
+            kind: "audio".into(),
+            codec: Some("aac".into()),
+            language: None,
+            title: None,
+            default: false,
+        },
+    ];
+    app.focus = Focus::Settings;
+    app.settings_tab = lazyframe::action::SettingsTab::Audio;
+    for step in 0..260 {
+        if step % 2 == 0 {
+            app.settings_row = 5;
+            app.handle_action(Action::SettingsChange(1));
+        } else {
+            app.settings_row = 1;
+            app.handle_action(Action::SettingsChange(if step % 4 == 1 { 1 } else { -1 }));
+        }
+    }
+    for _ in 0..128 {
+        app.handle_action(Action::Undo);
+    }
+    app.handle_action(Action::Undo);
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|toast| toast.text == "nothing to undo")
+    );
+    for _ in 0..128 {
+        app.handle_action(Action::Redo);
+    }
+    app.handle_action(Action::Redo);
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|toast| toast.text == "nothing to redo")
+    );
 }
 
 #[test]

@@ -45,6 +45,24 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             Style::default().fg(pal.muted),
         ));
     }
+    let audio_tracks = app
+        .meta
+        .streams
+        .iter()
+        .filter(|stream| stream.kind == "audio")
+        .count();
+    let subtitle_tracks = app
+        .meta
+        .streams
+        .iter()
+        .filter(|stream| stream.kind == "subtitle")
+        .count();
+    if audio_tracks > 1 || subtitle_tracks > 0 {
+        bottom_spans.push(Span::styled(
+            format!(" · tracks a:{audio_tracks} s:{subtitle_tracks}"),
+            Style::default().fg(pal.muted),
+        ));
+    }
     if let Some(c) = app.settings.crop {
         bottom_spans.push(Span::styled(
             format!(

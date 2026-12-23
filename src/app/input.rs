@@ -298,9 +298,13 @@ impl App {
                 }
             }
             Action::Undo => {
-                if let Some(prev) = self.undo_stack.pop() {
-                    let cur = std::mem::replace(&mut self.settings, prev);
-                    self.redo_stack.push(cur);
+                if let Some(snapshot) = self.undo_history.pop() {
+                    self.redo_history.push(crate::app::state::EditSnapshot {
+                        settings: self.settings.clone(),
+                        audio_stream: self.audio_stream,
+                    });
+                    self.settings = snapshot.settings;
+                    self.audio_stream = snapshot.audio_stream;
                     self.recompute_plan(true);
                     self.refresh_overlay_from_cache();
                     self.dirty = true;
@@ -309,9 +313,13 @@ impl App {
                 }
             }
             Action::Redo => {
-                if let Some(next) = self.redo_stack.pop() {
-                    let cur = std::mem::replace(&mut self.settings, next);
-                    self.undo_stack.push(cur);
+                if let Some(snapshot) = self.redo_history.pop() {
+                    self.undo_history.push(crate::app::state::EditSnapshot {
+                        settings: self.settings.clone(),
+                        audio_stream: self.audio_stream,
+                    });
+                    self.settings = snapshot.settings;
+                    self.audio_stream = snapshot.audio_stream;
                     self.recompute_plan(true);
                     self.refresh_overlay_from_cache();
                     self.dirty = true;
