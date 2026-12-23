@@ -1,6 +1,6 @@
 [package]
 name = "lazyframe"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2024"
 rust-version = "1.90.0"
 description = "terminal video editor for everyday ffmpeg work"
@@ -16,7 +16,6 @@ ratatui = "0.30.2"
 tachyonfx = { version = "0.25.3", default-features = false, features = ["std"] }
 ratatui-image = { version = "13.0.0-rc.3", default-features = false, features = ["crossterm"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
-arboard = "3.7.0"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 serde_json = "1.0.157"
@@ -26,3 +25,9 @@ thiserror = "2.0.23"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# arboard pulls in apple's AppKit/Foundation/CoreGraphics frameworks on darwin,
+# which a linux cross-build has no SDK for. macOS uses pbcopy instead (see
+# src/clipboard.rs), so the crate is simply not needed for that target.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+arboard = "3.7.0"

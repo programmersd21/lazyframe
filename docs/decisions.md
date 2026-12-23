@@ -9,7 +9,8 @@ this is a short record of implementation choices that affect future changes.
 - **application responsibilities:** app state, input dispatch, playback, render-job coordination, and editing operations live in focused `src/app/` modules; the root module owns shared orchestration.
 - **shared crossterm version:** crossterm is imported through ratatui's re-export to keep the terminal backend version aligned.
 - **playback stream:** playback decodes a continuous raw-video stream in the background instead of spawning ffmpeg once per frame.
-- **linux clipboard fallback:** platform clipboard support is attempted through `arboard`; command-line clipboard utilities may be used where available.
+- **clipboard backends:** external helpers are tried first (`pbcopy` on macOS, `wl-copy`/`xclip`/`xsel` on Linux), with `arboard` as the fallback on non-macOS targets. `arboard` is intentionally not a dependency on darwin: it links apple frameworks, and macOS releases are cross-built on Linux with zig, which cannot provide them.
+- **macOS release builds:** cross-compiled on Linux with `cargo-zigbuild` instead of using GitHub's hosted macOS runners, whose queue has been unreliable. CI still has no macOS runner; darwin binaries are compile-verified by the release workflow itself.
 - **configuration persistence:** theme changes use a same-directory temporary file and atomic rename. invalid existing TOML is left untouched and surfaced to the user.
 - **worker shutdown:** preview, playback, keyframe, waveform, filmstrip, and render workers are owned by handles that stop or kill active children and join on shutdown; ffmpeg workers receive explicit non-interactive stdin settings.
 - **segment model:** saved ranges are integer milliseconds in user order (not sorted, so reorder is meaningful); overlapping ranges are rejected at edit time and again when a render is built. export order follows the list.

@@ -2,6 +2,13 @@
 
 notable user-facing changes are recorded here. versions follow the [Semantic Versioning](https://semver.org/) format.
 
+## [1.4.1] - 2026-12-23
+
+### fixed
+
+- macOS release binaries are cross-built on Linux with zig as the linker: github's hosted macOS runner pool has been badly backlogged, so jobs could sit queued indefinitely. the resulting binaries are standard Mach-O for intel and apple silicon.
+- `arboard` is no longer compiled for macOS (it pulls in apple frameworks a linux cross-build cannot link). macos already preferred `pbcopy`, which remains the only clipboard backend there; linux and windows behaviour is unchanged.
+
 ## [1.4.0] - 2026-12-23
 
 ### added
@@ -112,3 +119,4 @@ initial release.
 [1.2.0]: https://github.com/programmersd21/lazyframe/releases/tag/v1.2.0
 [1.3.0]: https://github.com/programmersd21/lazyframe/releases/tag/v1.3.0
 [1.4.0]: https://github.com/programmersd21/lazyframe/releases/tag/v1.4.0
+[1.4.1]: https://github.com/programmersd21/lazyframe/releases/tag/v1.4.1

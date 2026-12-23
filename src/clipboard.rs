@@ -1,6 +1,7 @@
-// clipboard copy with arboard first and external helpers as fallback.
-// wayland compositors love dropping clipboard ownership on exit, so arboard is step one,
-// not a religion.
+// clipboard copy with external helpers first and arboard as fallback.
+// wayland compositors love dropping clipboard ownership on exit, so arboard is a fallback,
+// not a religion. on macOS, pbcopy is the only backend: arboard is not even compiled for
+// darwin, because it pulls in apple frameworks a linux cross-build cannot link.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -26,6 +27,7 @@ pub fn copy_text(text: &str) -> bool {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     if let Ok(mut cb) = arboard::Clipboard::new()
         && cb.set_text(text.to_string()).is_ok()
     {
