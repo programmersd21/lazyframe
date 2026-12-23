@@ -64,7 +64,7 @@ fn renders_three_panes_at_100x30_and_80x24() {
         for ch in text.chars() {
             let allowed = ch.is_alphanumeric()
                 || ch.is_whitespace()
-                || "╭╮╰╯│─├┤┬┴┼┌┐└┘┣┫┃▸▶·—▁▂▃▄▅▆▇█>[]|=-:$.~/_+(),'?".contains(ch);
+                || "╭╮╰╯│─├┤┬┴┼┌┐└┘┣┫┃▸▶·▁▂▃▄▅▆▇█>[]|=-:$.~/_+(),'?".contains(ch);
             assert!(allowed, "disallowed glyph: {ch:?}");
         }
     }
@@ -82,19 +82,19 @@ fn stream_copy_marks_ignored_video_controls_and_reencode_restores_them() {
     let mut term = Terminal::new(backend).expect("term");
     term.draw(|f| ui::draw(f, &mut app)).expect("draw");
     let copy_text = buffer_text(&term);
-    assert!(copy_text.contains("source —"));
+    assert!(copy_text.contains("source -"));
     assert!(copy_text.contains("quality"));
     assert!(copy_text.contains("pass"));
     let resolution_y = copy_text
         .lines()
-        .position(|line| line.contains("source —"))
+        .position(|line| line.contains("source -"))
         .expect("muted resolution row") as u16;
     let resolution_line = copy_text
         .lines()
         .nth(resolution_y as usize)
         .expect("resolution row");
     let resolution_byte = resolution_line
-        .find("source —")
+        .find("source -")
         .expect("muted resolution value");
     let resolution_x = resolution_line[..resolution_byte].chars().count() as u16;
     assert_eq!(
@@ -110,7 +110,7 @@ fn stream_copy_marks_ignored_video_controls_and_reencode_restores_them() {
     app.settings_row = 2;
     app.handle_action(Action::SettingsChange(1));
     term.draw(|f| ui::draw(f, &mut app)).expect("draw");
-    assert!(!buffer_text(&term).contains("source —"));
+    assert!(!buffer_text(&term).contains("source -"));
 }
 
 #[test]

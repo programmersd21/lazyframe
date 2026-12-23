@@ -15,9 +15,9 @@
   </p>
 </div>
 
-<p align="center"><strong>a terminal video editor for everyday ffmpeg tasks.</strong><br>trim precisely or instantly, cut many segments at once, resize, rotate, fix the audio, keep your subtitles — then read the exact ffmpeg command before anything renders.</p>
+<p align="center"><strong>a terminal video editor for everyday ffmpeg tasks.</strong><br>trim precisely or instantly, cut many segments at once, resize, rotate, fix the audio, keep your subtitles, then read the exact ffmpeg command before anything renders.</p>
 
-lazyframe is a single-binary, keyboard-first tui built on ratatui and ffmpeg. it does the everyday jobs — clipping a moment for chat, shrinking a phone video, pulling clean audio, exporting a gif — without a heavyweight desktop editor, a project file, or a network connection. every render is planned in the open: the command line is visible in the ui before you press enter, output lands in a temporary sibling file first, and an existing file is never silently replaced.
+lazyframe is a single-binary, keyboard-first tui built on ratatui and ffmpeg. it does the everyday jobs (clipping a moment for chat, shrinking a phone video, pulling clean audio, exporting a gif) without a heavyweight desktop editor, a project file, or a network connection. every render is planned in the open: the command line is visible in the ui before you press enter, output lands in a temporary sibling file first, and an existing file is never silently replaced.
 
 ## features
 
@@ -30,7 +30,7 @@ lazyframe is a single-binary, keyboard-first tui built on ratatui and ffmpeg. it
 **picture**
 
 - crop with aspect presets, scale by height/width/exact size, frame-rate conversion.
-- rotation (90° cw/ccw, 180°) and horizontal/vertical flips — applied live in preview, playback, frame grabs, filmstrip, and export, identically.
+- rotation (90° cw/ccw, 180°) and horizontal/vertical flips, applied live in preview, playback, frame grabs, filmstrip, and export, identically.
 - gif export with a two-step palette chain for clean colors instead of 256-color soup.
 - target a file size (discord/whatsapp/email presets included) with one-pass hardware or two-pass software bitrate control.
 
@@ -44,7 +44,7 @@ lazyframe is a single-binary, keyboard-first tui built on ratatui and ffmpeg. it
 - platform presets: youtube, youtube shorts/4k/1440p/720p, instagram reels/stories/feed/portrait, tiktok, facebook reels, linkedin, x/twitter.
 - utility presets: resolution caps (480p–2160p), discord/whatsapp/email size limits, gif, audio, archive, web, lossless.
 - aspect handling is explicit: fit letterboxes, fill center-crops, and lazyframe never stretches footage. the planner tells you the aspect change and policy before you render.
-- `Space` opens the profile picker with details for each entry; save your own with `P`, rename with `R`, duplicate with `D`, delete with `X`; export/import files with `W`/`U`. profiles store encoding settings only — never trim points — and persist in your config file.
+- `Space` opens the profile picker with details for each entry; save your own with `P`, rename with `R`, duplicate with `D`, delete with `X`; export/import files with `W`/`U`. profiles store encoding settings only (never trim points) and persist in your config file.
 
 **workflow and safety**
 
@@ -89,7 +89,7 @@ common tasks:
 
 1. **trim without re-encoding:** seek, press `i`, seek, press `o`, press `Enter`. watch for the stream-copy indicator in the settings pane.
 2. **frame-exact cut:** settings → `fx` tab → `trim mode: accurate`, then trim as above.
-3. **many segments, one file:** timeline — set `i`/`o`, press `a`; repeat per segment. `,`/`.` pick a segment, `A` saves edits into it, `<`/`>` reorder, `C` toggles concat vs separate files. `Enter` renders.
+3. **many segments, one file:** timeline: set `i`/`o`, press `a`; repeat per segment. `,`/`.` pick a segment, `A` saves edits into it, `<`/`>` reorder, `C` toggles concat vs separate files. `Enter` renders.
 4. **post a short:** settings → `fx` tab → `profile` row → `Space`, pick `youtube shorts` (or tiktok / reels), `Enter`. vertical targets center-crop by default; switch `aspect` to fit if you would rather keep the whole frame with bars.
 5. **target a size:** settings, press `d` to cycle discord/whatsapp/email, then `Enter`.
 6. **gif:** settings → container `gif`, adjust fps/scale if needed, `Enter`.
@@ -100,13 +100,13 @@ common tasks:
 
 ### preview
 
-the current frame with crop overlay and media details. rotation and flips apply here live — what you see is what encodes.
+the current frame with crop overlay and media details. rotation and flips apply here live: what you see is what encodes.
 
 ![preview pane](assets/preview-pane.png)
 
 ### settings
 
-three tabs: `encode` (container, encoder, resolution, target size), `audio` (track, gain, fades, loudnorm), and `fx` (trim mode, segments, transforms, subtitles, profiles) — grouped the same way, with estimates up front.
+three tabs: `encode` (container, encoder, resolution, target size), `audio` (track, gain, fades, loudnorm), and `fx` (trim mode, segments, transforms, subtitles, profiles), grouped the same way, with estimates up front.
 
 ![settings pane](assets/settings-pane.png)
 
@@ -118,7 +118,7 @@ scrub, waveform, keyframe markers, trim edges, and segment status. press `f` for
 
 ## profiles in your config
 
-user profiles live under `[[profiles]]` in `~/.config/lazyframe/config.toml` and can be shared as standalone files (`W` exports, `U` imports). an exported entry looks like this — copy from an export rather than hand-writing one:
+user profiles live under `[[profiles]]` in `~/.config/lazyframe/config.toml` and can be shared as standalone files (`W` exports, `U` imports). an exported entry looks like this; copy from an export rather than hand-writing one:
 
 ```toml
 [[profiles]]
@@ -143,7 +143,7 @@ lazyframe [options] <file>
 -V, --version  show version
 ```
 
-`--print-cmd` is the fastest way to answer "what would lazyframe run?" — include its output in bug reports.
+`--print-cmd` is the fastest way to answer "what would lazyframe run?", so include its output in bug reports.
 
 ## configuration
 
@@ -151,15 +151,15 @@ optional, merged over defaults; unknown keys warn instead of failing silently. d
 
 ## documentation
 
-- [keybindings](docs/keybindings.md) — every shortcut, in the app (`?`) and on paper
-- [ffmpeg implementation notes](docs/ffmpeg-notes.md) — seeking, two-pass, segments, subtitle rules
-- [design decisions](docs/decisions.md) — why the architecture looks the way it does
+- [keybindings](docs/keybindings.md): every shortcut, in the app (`?`) and on paper
+- [ffmpeg implementation notes](docs/ffmpeg-notes.md): seeking, two-pass, segments, subtitle rules
+- [design decisions](docs/decisions.md): why the architecture looks the way it does
 - [changelog](CHANGELOG.md)
 - [contributing](CONTRIBUTING.md) · [support](SUPPORT.md) · [security](SECURITY.md) · [code of conduct](CODE_OF_CONDUCT.md) · [ai assistance policy](AI_POLICY.md)
 
 ## scope
 
-lazyframe intentionally stays a single-file, everyday editor. it does not do multi-track timelines, transitions or keyframe animation, subtitle editing/conversion, batch queues, custom filter chains, plugins, accounts, telemetry, or automatic updates. if a feature cannot be answered with "which ffmpeg command does this run?", it probably belongs in a bigger tool — and lazyframe would rather stay small and right.
+lazyframe intentionally stays a single-file, everyday editor. it does not do multi-track timelines, transitions or keyframe animation, subtitle editing/conversion, batch queues, custom filter chains, plugins, accounts, telemetry, or automatic updates. if a feature cannot be answered with "which ffmpeg command does this run?", it probably belongs in a bigger tool, and lazyframe would rather stay small and right.
 
 ## license
 

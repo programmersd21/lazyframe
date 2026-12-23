@@ -15,10 +15,10 @@ you need rust 1.90+ and ffmpeg/ffprobe on `PATH` for the integration tests. the 
 
 ## how the code is organized
 
-- `src/app/` — ui-facing state and actions: `state.rs` (types), `input.rs` (dispatch), `editing.rs` (settings + profiles), `segments.rs` (segment list + filmstrip), `playback.rs`, `render.rs` (job spawn/tick).
-- `src/ffmpeg/` — the pure core: `plan.rs` (domain model + planner, no io), `args.rs` (argv construction), `segments.rs` (multi-part export builders), `probe.rs`, `runner.rs` (background process execution), `hwaccel.rs`, `bitrate.rs`.
-- `src/media/` — background workers: preview/playback, filmstrip, keyframe scan, waveform, caches.
-- `src/ui/` — ratatui rendering only; no business logic lives here.
+- `src/app/`: ui-facing state and actions: `state.rs` (types), `input.rs` (dispatch), `editing.rs` (settings + profiles), `segments.rs` (segment list + filmstrip), `playback.rs`, `render.rs` (job spawn/tick).
+- `src/ffmpeg/`: the pure core: `plan.rs` (domain model + planner, no io), `args.rs` (argv construction), `segments.rs` (multi-part export builders), `probe.rs`, `runner.rs` (background process execution), `hwaccel.rs`, `bitrate.rs`.
+- `src/media/`: background workers: preview/playback, filmstrip, keyframe scan, waveform, caches.
+- `src/ui/`: ratatui rendering only; no business logic lives here.
 
 keep it that way: planning decisions in `plan.rs`, flags in `args.rs`, processes in `runner.rs`, pixels in `media/`. see [design decisions](docs/decisions.md).
 
@@ -34,7 +34,7 @@ keep it that way: planning decisions in `plan.rs`, flags in `args.rs`, processes
 
 ## comments and naming
 
-ordinary implementation comments are written in a lowercase first-person maintainer voice: explain *why*, name the invariant, or say what alternative was rejected. one useful comment beats ten that narrate the code. rust identifiers, types, and ffmpeg flags keep their normal casing — the lowercase rule is for prose, not identifiers. public apis get real doc comments.
+ordinary implementation comments are written in a lowercase first-person maintainer voice: explain *why*, name the invariant, or say what alternative was rejected. one useful comment beats ten that narrate the code. rust identifiers, types, and ffmpeg flags keep their normal casing; the lowercase rule is for prose, not identifiers. public apis get real doc comments.
 
 ## tests
 

@@ -194,7 +194,7 @@ fn build_encode_rows(app: &App, width: usize, out: &mut Vec<Line<'static>>) {
         let display_val = if selected && app.editing {
             format!("{}_", app.edit_buf)
         } else if inactive {
-            format!("{val} —")
+            format!("{val} -")
         } else {
             val.clone()
         };
