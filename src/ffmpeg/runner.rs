@@ -535,9 +535,18 @@ fn verify_media_output(path: &Path) -> Result<(), String> {
         .and_then(|f| f.get("duration"))
         .and_then(|d| d.as_str())
         .and_then(|d| d.parse::<f64>().ok())
-        && duration <= 0.0
     {
-        return Err("render produced a zero-length media file".to_string());
+        if duration <= 0.0 {
+            return Err("render produced a zero-length media file".to_string());
+        }
+        // the app itself never plans anything shorter than 100ms, so a positive
+        // but sub-frame duration means the trim missed every frame (single frame
+        // output). that file opens as black in players, so refuse it.
+        if duration < 0.05 {
+            return Err(format!(
+                "render produced only {duration:.3}s of media (trim missed the frames?)"
+            ));
+        }
     }
     Ok(())
 }

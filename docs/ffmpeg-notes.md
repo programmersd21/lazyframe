@@ -22,7 +22,7 @@ fast mode stream-copies when the container allows it, so cuts land on keyframes.
 
 ## output verification
 
-after ffmpeg exits successfully, the runner probes each finished temporary file before installing it: at least one stream must exist, and a reported duration must be positive. this catches ffmpeg exiting 0 with an empty container (a trim past the last frame, a filter graph that emitted nothing) so a black or streamless file never replaces a real one.
+after ffmpeg exits successfully, the runner probes each finished temporary file before installing it: at least one stream must exist, a reported duration must be positive, and it must be at least 50ms (the app never plans anything shorter than a 100ms trim, so a sub-frame duration means the trim missed every frame). this catches ffmpeg exiting 0 with an empty or single-frame container (a trim past the last frame, a filter graph that emitted nothing) so a black or streamless file never replaces a real one. a clip that is legitimately all black at the sampled time is not rejected: blackness is content, emptiness is a bug.
 
 ## segment exports
 

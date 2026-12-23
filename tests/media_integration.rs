@@ -1418,3 +1418,41 @@ fn empty_or_streamless_render_is_rejected_before_install() {
     assert!(!output.exists(), "empty render must not be installed");
     assert!(!temporary.exists());
 }
+
+#[test]
+fn single_frame_render_is_rejected_as_effectively_empty() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    let dir = TestDir::new();
+    let input = dir.path("one-frame-source.mp4");
+    generate_video(&input, "320x180");
+    let temporary = dir.path("temporary.mp4");
+    let output = dir.path("output.mp4");
+    let job = RenderJob::spawn(
+        vec![command(vec![
+            "ffmpeg".into(),
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-nostdin".into(),
+            "-y".into(),
+            "-i".into(),
+            input.to_string_lossy().into_owned(),
+            "-frames:v".into(),
+            "1".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            temporary.to_string_lossy().into_owned(),
+        ])],
+        temporary.clone(),
+        output.clone(),
+        None,
+        1.0,
+    );
+    let event = wait_for_event(&job);
+    assert!(matches!(event, RenderEvent::Failed { .. }), "{event:?}");
+    assert!(!output.exists());
+    assert!(!temporary.exists());
+}
