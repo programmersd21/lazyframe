@@ -14,13 +14,13 @@ exclude = ["/local/**", "/target/**", "*.lazyframe-*.part.*"]
 [dependencies]
 ratatui = "0.30.2"
 tachyonfx = { version = "0.25.3", default-features = false, features = ["std"] }
-ratatui-image = { version = "13.0.0-rc.2", default-features = false, features = ["crossterm"] }
+ratatui-image = { version = "13.0.0-rc.3", default-features = false, features = ["crossterm"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 arboard = "3.7.0"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 serde_json = "1.0.157"
-thiserror = "2.0.21"
+thiserror = "2.0.23"
 
 [profile.release]
 lto = "thin"
