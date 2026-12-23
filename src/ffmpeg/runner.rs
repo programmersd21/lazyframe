@@ -406,40 +406,76 @@ impl RenderJob {
                 }
             }
 
-            // do not silently replace a destination: the UI may have been configured
-            // without a confirmation prompt, but users still own existing files.
-            // hard-link installation is atomic and fails if the destination already exists,
-            // avoiding the check-then-rename race that can clobber another process's file.
+            // install outputs transactionally. every destination is either fully
+            // replaced or left exactly as it was:
+            // 1. any existing destination is renamed to a sibling backup (never deleted),
+            // 2. the new file is hard-linked into place,
+            // 3. on any failure, new links are removed and backups renamed back.
+            // the old output therefore survives a failed link, and a partial
+            // multi-output install rolls back instead of leaving a mixed set.
+            let mut backups: Vec<(PathBuf, PathBuf)> = Vec::new();
+            let mut created: Vec<PathBuf> = Vec::new();
+            let mut install_error: Option<(String, Vec<String>)> = None;
+
             for (temp, final_output) in &installs_bg {
-                if replace_existing && final_output.exists() {
-                    // the user already said yes in the prompt, and the new file is
-                    // finished and verified at this point, so the old one can go.
-                    let _ = std::fs::remove_file(final_output);
+                if final_output.is_dir() {
+                    install_error = Some((
+                        format!("output path is a directory: {}", final_output.display()),
+                        Vec::new(),
+                    ));
+                    break;
+                }
+                if final_output.exists() {
+                    if !replace_existing {
+                        install_error = Some((
+                            format!("output already exists: {}", final_output.display()),
+                            Vec::new(),
+                        ));
+                        break;
+                    }
+                    let backup = backup_path(final_output, backups.len());
+                    if let Err(e) = std::fs::rename(final_output, &backup) {
+                        install_error = Some((
+                            format!("failed to move existing output aside: {e}"),
+                            vec![e.to_string()],
+                        ));
+                        break;
+                    }
+                    backups.push((backup, final_output.clone()));
                 }
                 if let Err(e) = std::fs::hard_link(temp, final_output) {
-                    cleanup_all(&temps_bg, &intermediates_bg, passlog_bg.as_deref());
-                    let reason = if e.kind() == std::io::ErrorKind::AlreadyExists {
-                        format!("output already exists: {}", final_output.display())
-                    } else {
-                        format!("failed to move output into place: {e}")
-                    };
-                    let _ = tx.send(RenderEvent::Failed {
-                        reason,
-                        stderr_tail: vec![e.to_string()],
-                    });
-                    finished_bg.store(true, Ordering::SeqCst);
-                    return;
+                    install_error = Some((
+                        format!("failed to move output into place: {e}"),
+                        vec![e.to_string()],
+                    ));
+                    break;
                 }
+                created.push(final_output.clone());
+            }
+
+            if let Some((reason, stderr_tail)) = install_error {
+                for path in &created {
+                    let _ = std::fs::remove_file(path);
+                }
+                for (backup, final_output) in backups.iter().rev() {
+                    let _ = std::fs::rename(backup, final_output);
+                }
+                cleanup_all(&temps_bg, &intermediates_bg, passlog_bg.as_deref());
+                let _ = tx.send(RenderEvent::Failed {
+                    reason,
+                    stderr_tail,
+                });
+                finished_bg.store(true, Ordering::SeqCst);
+                return;
+            }
+
+            // installation succeeded; from here cleanup problems must not turn the
+            // result into a failure the ui would show next to an installed file.
+            for (backup, _) in &backups {
+                let _ = std::fs::remove_file(backup);
             }
             for temp in &temps_bg {
-                if let Err(e) = std::fs::remove_file(temp) {
-                    let _ = tx.send(RenderEvent::Failed {
-                        reason: format!("failed to finalize output: {e}"),
-                        stderr_tail: vec![e.to_string()],
-                    });
-                    finished_bg.store(true, Ordering::SeqCst);
-                    return;
-                }
+                let _ = std::fs::remove_file(temp);
             }
 
             cleanup_intermediates(&intermediates_bg, passlog_bg.as_deref());
@@ -560,6 +596,20 @@ fn verify_media_output(path: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// hidden sibling name used to hold a destination while its replacement installs.
+/// unique per process and slot so a crashed earlier run's backup is never reused.
+fn backup_path(final_output: &Path, slot: usize) -> PathBuf {
+    let name = final_output
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "output".into());
+    let backup_name = format!(".{name}.lazyframe-backup-{}-{slot}", std::process::id());
+    match final_output.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(backup_name),
+        _ => PathBuf::from(backup_name),
+    }
 }
 
 fn cleanup_all(temps: &[PathBuf], intermediates: &[PathBuf], passlog_dir: Option<&Path>) {

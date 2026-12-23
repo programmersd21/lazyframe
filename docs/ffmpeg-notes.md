@@ -36,7 +36,7 @@ input seeking uses `-ss` before `-i` for faster seeking. with stream copy, `-avo
 
 the first pass omits audio and writes statistics to a per-render passlog directory. it sends video to the platform null device (`NUL` on windows, `/dev/null` elsewhere). pass logs are removed after success, cancellation, or failure.
 
-the render worker drains stderr independently, reaps each process, and only installs a completed file when the destination does not already exist. the final install uses a same-filesystem hard link to avoid a check-then-overwrite race; output directories that do not support hard links will report a finalization error rather than replace an existing file.
+the render worker drains stderr independently and reaps each process. installation is transactional: an existing destination is renamed to a hidden sibling backup (never deleted), the new file is hard-linked into place, and any failure removes the new links and renames backups back, so a partial multi-output install rolls back and an old output survives a failed replacement. output directories that do not support hard links report a finalization error instead of falling back to a copy. once installation succeeded, removing temporary files is best-effort and can no longer turn the result into a reported failure.
 
 ## crop and scale
 

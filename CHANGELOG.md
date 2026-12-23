@@ -21,7 +21,9 @@ notable user-facing changes are recorded here. versions follow the [Semantic Ver
 - segment renders install outputs only after every part succeeds, and concatenated jobs clean up their part files and list file on success, failure, and cancellation alike.
 - a filmstrip sample whose decode never answers (corrupt input) no longer stalls the strip; it is marked failed for that enable instead of retrying forever.
 - rotation and flip changes now update the preview, playback, frame grabs, and filmstrip immediately (previously export-only); the preview pane shows an active-transform indicator, and the `fx` settings tab is grouped into trim / transform / output / profile sections like the other tabs.
-- confirmed overwrites now actually replace the destination: previously the prompt accepted `y` and the install step then failed with "output already exists". the old file is removed only after the new render is complete and verified.
+- confirmed overwrites now actually replace the destination: previously the prompt accepted `y` and the install step then failed with "output already exists". replacement is transactional now: the old file is renamed to a backup, the new one linked into place, and the backup restored if anything fails, so an overwrite can never lose the previous output.
+- multi-file installs roll back as a unit: if the third segment file cannot be installed, the first two are removed again instead of leaving a mixed set.
+- temporary-file cleanup after a successful install is best-effort and no longer reports the render as failed when the output is already on disk.
 - sub-frame renders (a trim that missed every frame) are rejected before install instead of opening as a black file in players.
 
 ### verification

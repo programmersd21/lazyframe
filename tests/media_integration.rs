@@ -1510,3 +1510,117 @@ fn confirmed_overwrite_replaces_existing_output() {
     assert_eq!(rendered["streams"][0]["codec_type"], "video");
     assert_ne!(fs::read(&output).ok(), Some(b"old garbage".to_vec()));
 }
+
+#[test]
+fn multi_install_rolls_back_when_a_later_install_fails() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    let dir = TestDir::new();
+    let input = dir.path("rollback-source.mp4");
+    generate_video(&input, "320x180");
+    let temp1 = dir.path("temp1.mp4");
+    let temp2 = dir.path("temp2.mp4");
+    let final1 = dir.path("final1.mp4");
+    let final2 = dir.path("final2.mp4");
+    // a directory at the second destination makes the second install fail.
+    fs::create_dir_all(&final2).expect("create blocking directory");
+
+    let render_command = |temp: &Path| {
+        command(vec![
+            "ffmpeg".into(),
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-nostdin".into(),
+            "-y".into(),
+            "-i".into(),
+            input.to_string_lossy().into_owned(),
+            "-t".into(),
+            "0.3".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            temp.to_string_lossy().into_owned(),
+        ])
+    };
+    let job = RenderJob::spawn_outputs(
+        vec![render_command(&temp1), render_command(&temp2)],
+        vec![
+            (temp1.clone(), final1.clone()),
+            (temp2.clone(), final2.clone()),
+        ],
+        Vec::new(),
+        None,
+        0.6,
+        false,
+    );
+    let event = wait_for_event(&job);
+    assert!(matches!(event, RenderEvent::Failed { .. }), "{event:?}");
+    assert!(!final1.exists(), "first install must be rolled back");
+    assert!(!temp1.exists());
+    assert!(!temp2.exists());
+}
+
+#[test]
+fn failed_replace_restores_the_previous_output() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    let dir = TestDir::new();
+    let input = dir.path("restore-source.mp4");
+    generate_video(&input, "320x180");
+    let temp1 = dir.path("temp1.mp4");
+    let temp2 = dir.path("temp2.mp4");
+    let final1 = dir.path("final1.mp4");
+    let final2 = dir.path("final2.mp4");
+    fs::write(&final1, b"precious old output").expect("seed old output");
+    fs::create_dir_all(&final2).expect("create blocking directory");
+
+    let render_command = |temp: &Path| {
+        command(vec![
+            "ffmpeg".into(),
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-nostdin".into(),
+            "-y".into(),
+            "-i".into(),
+            input.to_string_lossy().into_owned(),
+            "-t".into(),
+            "0.3".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            temp.to_string_lossy().into_owned(),
+        ])
+    };
+    let job = RenderJob::spawn_outputs(
+        vec![render_command(&temp1), render_command(&temp2)],
+        vec![
+            (temp1.clone(), final1.clone()),
+            (temp2.clone(), final2.clone()),
+        ],
+        Vec::new(),
+        None,
+        0.6,
+        true,
+    );
+    let event = wait_for_event(&job);
+    assert!(matches!(event, RenderEvent::Failed { .. }), "{event:?}");
+    assert_eq!(
+        fs::read(&final1).ok(),
+        Some(b"precious old output".to_vec()),
+        "previous output must be restored, not lost"
+    );
+    let leftovers: Vec<_> = fs::read_dir(&dir.0)
+        .expect("read dir")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("lazyframe-backup"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "backup files left behind: {leftovers:?}"
+    );
+}
