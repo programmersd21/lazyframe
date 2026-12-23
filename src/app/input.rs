@@ -69,7 +69,7 @@ impl App {
                         } else if (21..=29).contains(&rel_x) {
                             self.settings_tab = SettingsTab::Audio;
                             self.settings_row = 0;
-                        } else if (30..=34).contains(&rel_x) {
+                        } else if (29..=33).contains(&rel_x) {
                             self.settings_tab = SettingsTab::More;
                             self.settings_row = 0;
                         }

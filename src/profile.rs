@@ -311,10 +311,23 @@ pub fn import_profiles_from_path(path: &Path) -> Result<Vec<ExportProfile>, AppE
     Ok(doc.profiles)
 }
 
+/// true when `name` is taken by a built-in profile. built-ins are matched first
+/// everywhere, so a user profile with the same name would be invisible shadow state.
+pub fn collides_with_builtin(name: &str) -> bool {
+    ExportProfile::builtins()
+        .iter()
+        .any(|p| p.name.eq_ignore_ascii_case(name.trim()))
+}
+
 /// appends imported profiles, renaming on collision (`name`, `name (2)`, ...).
-/// collisions are compared case-insensitively because filesystems and humans both are.
+/// collisions are compared case-insensitively because filesystems and humans both are,
+/// and built-in names count as taken so imports never shadow them.
 /// returns how many profiles were added.
 pub fn merge_imported(existing: &mut Vec<ExportProfile>, imported: Vec<ExportProfile>) -> usize {
+    let builtin_names: Vec<String> = ExportProfile::builtins()
+        .into_iter()
+        .map(|p| p.name.to_lowercase())
+        .collect();
     let mut added = 0;
     for mut profile in imported {
         let base_name = profile.name.trim().to_string();
@@ -323,6 +336,7 @@ pub fn merge_imported(existing: &mut Vec<ExportProfile>, imported: Vec<ExportPro
         while existing
             .iter()
             .any(|p| p.name.eq_ignore_ascii_case(&candidate))
+            || builtin_names.contains(&candidate.to_lowercase())
         {
             candidate = format!("{base_name} ({suffix})");
             suffix += 1;
@@ -423,6 +437,21 @@ mod tests {
         assert_eq!(added, 2);
         assert_eq!(existing[1].name, "discord (2)");
         assert_eq!(existing[2].name, "other");
+    }
+
+    #[test]
+    fn merge_never_shadows_builtin_names() {
+        let mut existing = Vec::new();
+        let imported = vec![
+            ExportProfile::base("youtube"),
+            ExportProfile::base("TikTok"),
+        ];
+        let added = merge_imported(&mut existing, imported);
+        assert_eq!(added, 2);
+        assert_eq!(existing[0].name, "youtube (2)");
+        assert_eq!(existing[1].name, "TikTok (2)");
+        assert!(collides_with_builtin("YouTube"));
+        assert!(!collides_with_builtin("my preset"));
     }
 
     #[test]

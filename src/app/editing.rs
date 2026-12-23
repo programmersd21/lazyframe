@@ -722,6 +722,10 @@ impl App {
     }
 
     pub(super) fn save_profile_as(&mut self, name: &str) {
+        if crate::profile::collides_with_builtin(name) {
+            self.set_toast("name reserved by a built-in profile", true);
+            return;
+        }
         let profile = crate::profile::ExportProfile::from_settings(name, &self.settings);
         if let Err(e) = profile.validate() {
             self.set_toast(e, true);
@@ -748,6 +752,10 @@ impl App {
         let trimmed = name.trim();
         if trimmed.is_empty() {
             self.set_toast("profile name is empty", true);
+            return;
+        }
+        if crate::profile::collides_with_builtin(trimmed) {
+            self.set_toast("name reserved by a built-in profile", true);
             return;
         }
         match self

@@ -653,3 +653,33 @@ fn frame_key_distinguishes_transforms() {
     assert_ne!(plain, flipped);
     assert_ne!(rotated, flipped);
 }
+
+#[test]
+fn segment_exports_drive_the_planned_command_list() {
+    use lazyframe::ffmpeg::plan::TimestampSec;
+
+    let mut app = fake_app();
+    app.settings.start = TimestampSec(1.0);
+    app.settings.end = TimestampSec(2.0);
+    app.handle_action(Action::SegmentAdd);
+    app.settings.start = TimestampSec(5.0);
+    app.settings.end = TimestampSec(6.0);
+    app.handle_action(Action::SegmentAdd);
+    app.recompute_plan(false);
+
+    // two segments, separate files: one command per segment, each writing a part file.
+    assert_eq!(app.commands.len(), 2, "{:?}", app.commands);
+    let text = app.command_text();
+    assert!(text.contains("_part01."), "{text}");
+    assert!(text.contains("_part02."), "{text}");
+
+    // concat mode adds the join command and targets the normal output name.
+    app.handle_action(Action::SegmentToggleConcat);
+    app.recompute_plan(false);
+    assert_eq!(app.commands.len(), 3, "{:?}", app.commands);
+    assert!(
+        app.commands
+            .last()
+            .is_some_and(|c| c.label.contains("concat"))
+    );
+}

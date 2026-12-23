@@ -393,3 +393,20 @@ pub fn render_stderr(frame: &mut Frame<'_>, area: Rect, app: &App) {
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::scope_accent;
+    use crate::theme::ThemeKind;
+
+    #[test]
+    fn sub_scope_headers_inherit_their_parent_accent() {
+        let pal = ThemeKind::Mocha.palette();
+        assert_eq!(scope_accent("settings", &pal), pal.settings_accent);
+        // the fx/more rows used to fall through to plain fg and render white.
+        assert_eq!(scope_accent("settings · fx", &pal), pal.settings_accent);
+        assert_eq!(scope_accent("settings · more", &pal), pal.settings_accent);
+        assert_eq!(scope_accent("timeline", &pal), pal.timeline_accent);
+        assert_eq!(scope_accent("preview", &pal), pal.preview_accent);
+    }
+}
