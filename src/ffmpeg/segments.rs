@@ -9,9 +9,7 @@ use crate::ffmpeg::args::{
     FfmpegCommand, RenderSpec, build_commands_with_audio_stream, build_concat_command,
 };
 use crate::ffmpeg::hwaccel::Capabilities;
-use crate::ffmpeg::plan::{
-    Settings, TimeRange, TimestampSec, effective_ranges, resolve_plan,
-};
+use crate::ffmpeg::plan::{Settings, TimeRange, TimestampSec, effective_ranges, resolve_plan};
 use crate::ffmpeg::probe::MediaMeta;
 
 /// everything the runner needs for a segment export job.
@@ -29,7 +27,12 @@ pub struct SegmentExport {
 /// final file names for separate exports: `{stem}_part01`, `{stem}_part02`, ...
 /// the part index follows the user's segment list order, not chronological order,
 /// so a reordered list exports in the order the user arranged.
-pub fn segment_final_paths(input: &Path, output_dir: &Path, ext: &str, count: usize) -> Vec<PathBuf> {
+pub fn segment_final_paths(
+    input: &Path,
+    output_dir: &Path,
+    ext: &str,
+    count: usize,
+) -> Vec<PathBuf> {
     let stem = input
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -71,7 +74,12 @@ fn validate_ranges(settings: &Settings, meta: &MediaMeta) -> Result<Vec<TimeRang
     Ok(ranges)
 }
 
-fn segment_settings(base: &Settings, range: TimeRange, concat: bool, total_duration: f64) -> Settings {
+fn segment_settings(
+    base: &Settings,
+    range: TimeRange,
+    concat: bool,
+    total_duration: f64,
+) -> Settings {
     let mut settings = base.clone();
     settings.start = TimestampSec(range.start_sec());
     settings.end = TimestampSec(range.end_sec());

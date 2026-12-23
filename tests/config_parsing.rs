@@ -61,6 +61,24 @@ fn image_protocol_config_supports_halfblock_and_rejects_unknown_values() {
 }
 
 #[test]
+fn profiles_section_round_trips_through_config() {
+    use lazyframe::profile::{ExportProfile, export_profiles_to_path};
+
+    let profiles = ExportProfile::builtins();
+    let path = std::env::temp_dir().join(format!(
+        "lazyframe-profiles-config-test-{}.toml",
+        std::process::id()
+    ));
+    export_profiles_to_path(&path, &profiles).expect("export profiles");
+    let text = std::fs::read_to_string(&path).expect("read exported profiles");
+    let _ = std::fs::remove_file(&path);
+
+    let (cfg, warnings) = parse_str(&text);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(cfg.profiles, profiles);
+}
+
+#[test]
 fn oversized_numeric_settings_keep_defaults() {
     let (cfg, warnings) = parse_str(
         "[defaults]\naudio_bitrate_kbps = 4294967296\ngif_fps = 4294967296\ngif_width = 4294967296\n[scrub]\ndebounce_ms = 4294967296\n",

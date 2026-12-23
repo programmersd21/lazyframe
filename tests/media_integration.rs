@@ -854,16 +854,17 @@ fn probe_duration(path: &Path) -> f64 {
 
 fn first_frame_mean_rgb(path: &Path) -> (f64, f64, f64) {
     let out = Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-ss",
-            "0.05",
-            "-i",
-        ])
+        .args(["-hide_banner", "-loglevel", "error", "-ss", "0.05", "-i"])
         .arg(path)
-        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+        .args([
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
         .output()
         .expect("extract frame");
     assert!(out.status.success());
@@ -900,12 +901,7 @@ fn separate_segment_exports_render_valid_files() {
     let temps: Vec<_> = finals
         .iter()
         .enumerate()
-        .map(|(i, f)| {
-            (
-                dir.path(&format!("part{i}.tmp.mp4")),
-                f.clone(),
-            )
-        })
+        .map(|(i, f)| (dir.path(&format!("part{i}.tmp.mp4")), f.clone()))
         .collect();
     let export = build_separate_export(
         &settings,
@@ -961,7 +957,9 @@ fn concat_export_joins_segments_into_one_valid_file() {
     let parts_dir = dir.path("parts");
     fs::create_dir_all(&parts_dir).expect("create parts dir");
     let list_path = dir.path("concat.txt");
-    let parts: Vec<_> = (0..2).map(|i| parts_dir.join(format!("part{i:02}.mp4"))).collect();
+    let parts: Vec<_> = (0..2)
+        .map(|i| parts_dir.join(format!("part{i:02}.mp4")))
+        .collect();
     fs::write(&list_path, concat_list_contents(&parts)).expect("write concat list");
     let final_temp = dir.path("joined.tmp.mp4");
     let final_output = dir.path("joined.mp4");
@@ -1056,7 +1054,10 @@ fn accurate_trim_starts_at_requested_frame_while_copy_starts_at_keyframe() {
     let (event, _) = render_settings(&input, &accurate_out, &accurate, &meta, &dir);
     assert!(matches!(event, RenderEvent::Finished { .. }), "{event:?}");
     let (r, _, b) = first_frame_mean_rgb(&accurate_out);
-    assert!(b > r, "accurate trim should start in the blue half: r={r} b={b}");
+    assert!(
+        b > r,
+        "accurate trim should start in the blue half: r={r} b={b}"
+    );
 
     let mut fast = settings_for(&meta);
     fast.start = lazyframe::ffmpeg::plan::TimestampSec(1.3);
@@ -1114,18 +1115,8 @@ fn rotation_swaps_output_dimensions_and_subtitles_pass_through() {
         ])
         .arg(&sub_path)
         .args([
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-map",
-            "2:s:0",
-            "-c:v",
-            "libx264",
-            "-c:a",
-            "aac",
-            "-c:s",
-            "srt",
+            "-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0", "-c:v", "libx264", "-c:a", "aac",
+            "-c:s", "srt",
         ])
         .arg(&with_subs)
         .status()

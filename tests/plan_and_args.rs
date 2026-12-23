@@ -384,7 +384,12 @@ fn time_range_validation_and_overlap_rules() {
     assert!(a.validate(10.0).is_ok());
     assert!(TimeRange::new(2.5, 2.5).is_none());
     assert!(TimeRange::new(-1.0, 2.0).is_none());
-    assert!(TimeRange::new(9.0, 11.0).expect("range").validate(10.0).is_err());
+    assert!(
+        TimeRange::new(9.0, 11.0)
+            .expect("range")
+            .validate(10.0)
+            .is_err()
+    );
     let touching = TimeRange::new(2.5, 4.0).expect("range");
     assert!(!a.overlaps(touching));
     let inside = TimeRange::new(2.0, 3.0).expect("range");

@@ -1,0 +1,364 @@
+// saved export profiles: named settings snapshots that round-trip through toml.
+// a profile deliberately excludes trim points and segments, because those belong
+// to the current file, not to a reusable export recipe.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::AppError;
+use crate::ffmpeg::plan::{
+    Container, CropBox, EncoderChoice, Flip, Rotation, Scale, Settings, TrimMode,
+};
+
+static PROFILE_TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
+
+/// one named bundle of export settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportProfile {
+    pub name: String,
+    pub container: Container,
+    pub encoder: EncoderChoice,
+    pub scale: Option<Scale>,
+    pub fps: Option<u32>,
+    pub crop: Option<CropBox>,
+    pub target_mb: Option<f64>,
+    pub crf: Option<u8>,
+    pub audio_bitrate_kbps: u32,
+    pub mute: bool,
+    pub gain_db: f32,
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub strip_metadata: bool,
+    pub loudnorm: bool,
+    pub keep_subtitles: bool,
+    pub trim_mode: TrimMode,
+    pub rotation: Rotation,
+    pub flip: Flip,
+    pub gif_fps: u32,
+    pub gif_width: u32,
+    pub headroom: f64,
+}
+
+impl ExportProfile {
+    /// snapshots the export-relevant fields of `settings` under `name`.
+    pub fn from_settings(name: &str, settings: &Settings) -> Self {
+        Self {
+            name: name.to_string(),
+            container: settings.container,
+            encoder: settings.encoder,
+            scale: settings.scale,
+            fps: settings.fps,
+            crop: settings.crop,
+            target_mb: settings.target_mb,
+            crf: settings.crf,
+            audio_bitrate_kbps: settings.audio_bitrate_kbps,
+            mute: settings.mute,
+            gain_db: settings.gain_db,
+            fade_in: settings.fade_in,
+            fade_out: settings.fade_out,
+            strip_metadata: settings.strip_metadata,
+            loudnorm: settings.loudnorm,
+            keep_subtitles: settings.keep_subtitles,
+            trim_mode: settings.trim_mode,
+            rotation: settings.rotation,
+            flip: settings.flip,
+            gif_fps: settings.gif_fps,
+            gif_width: settings.gif_width,
+            headroom: settings.headroom,
+        }
+    }
+
+    /// writes this profile onto `settings`, clamping any stored crop into the
+    /// current file's dimensions so a profile saved on a 4k clip cannot produce
+    /// an out-of-bounds crop on a 720p one. trim points and segments stay untouched.
+    pub fn apply_to(&self, settings: &mut Settings, src_w: u32, src_h: u32) {
+        settings.container = self.container;
+        settings.encoder = self.encoder;
+        settings.scale = self.scale;
+        settings.fps = self.fps;
+        settings.crop = self.crop.map(|c| c.clamped_to(src_w.max(2), src_h.max(2)));
+        settings.target_mb = self.target_mb;
+        settings.crf = self.crf;
+        settings.audio_bitrate_kbps = self.audio_bitrate_kbps;
+        settings.mute = self.mute;
+        settings.gain_db = self.gain_db;
+        settings.fade_in = self.fade_in;
+        settings.fade_out = self.fade_out;
+        settings.strip_metadata = self.strip_metadata;
+        settings.loudnorm = self.loudnorm;
+        settings.keep_subtitles = self.keep_subtitles;
+        settings.trim_mode = self.trim_mode;
+        settings.rotation = self.rotation;
+        settings.flip = self.flip;
+        settings.gif_fps = self.gif_fps;
+        settings.gif_width = self.gif_width;
+        settings.headroom = self.headroom;
+        settings.allow_floor_bitrate = false;
+    }
+
+    /// rejects profiles whose numbers would blow up the planner or the ui edits later.
+    pub fn validate(&self) -> Result<(), String> {
+        let name = self.name.trim();
+        if name.is_empty() || name.chars().count() > 64 || name.chars().any(|c| c.is_control()) {
+            return Err(format!("invalid profile name `{}`", self.name));
+        }
+        if self
+            .target_mb
+            .is_some_and(|mb| !mb.is_finite() || mb <= 0.0)
+        {
+            return Err(format!(
+                "profile `{}`: target_mb must be positive",
+                self.name
+            ));
+        }
+        if self.crf.is_some_and(|crf| crf > 51) {
+            return Err(format!("profile `{}`: crf must be <= 51", self.name));
+        }
+        if !(1..=512).contains(&self.audio_bitrate_kbps) {
+            return Err(format!(
+                "profile `{}`: audio_bitrate_kbps out of range",
+                self.name
+            ));
+        }
+        if !self.gain_db.is_finite() || !self.fade_in.is_finite() || !self.fade_out.is_finite() {
+            return Err(format!("profile `{}`: non-finite audio value", self.name));
+        }
+        if !(0.0..=30.0).contains(&self.fade_in) || !(0.0..=30.0).contains(&self.fade_out) {
+            return Err(format!("profile `{}`: fade out of range", self.name));
+        }
+        if !(0.0..=0.5).contains(&self.headroom) {
+            return Err(format!("profile `{}`: headroom out of range", self.name));
+        }
+        if !(1..=60).contains(&self.gif_fps) || !(2..=7680).contains(&self.gif_width) {
+            return Err(format!(
+                "profile `{}`: gif settings out of range",
+                self.name
+            ));
+        }
+        if self.fps.is_some_and(|fps| !(1..=240).contains(&fps)) {
+            return Err(format!("profile `{}`: fps out of range", self.name));
+        }
+        Ok(())
+    }
+
+    fn base(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            container: Container::Mp4,
+            encoder: EncoderChoice::Auto,
+            scale: None,
+            fps: None,
+            crop: None,
+            target_mb: None,
+            crf: None,
+            audio_bitrate_kbps: 128,
+            mute: false,
+            gain_db: 0.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            strip_metadata: false,
+            loudnorm: false,
+            keep_subtitles: true,
+            trim_mode: TrimMode::Fast,
+            rotation: Rotation::None,
+            flip: Flip::None,
+            gif_fps: 15,
+            gif_width: 480,
+            headroom: 0.03,
+        }
+    }
+
+    /// built-in starting points offered before any user profile exists.
+    pub fn builtins() -> Vec<ExportProfile> {
+        let mut balanced = Self::base("balanced mp4");
+        balanced.container = Container::Mp4;
+
+        let mut small = Self::base("small (discord-size)");
+        small.scale = Some(Scale::Height(720));
+        small.target_mb = Some(9.5);
+
+        let mut gif = Self::base("gif preview");
+        gif.container = Container::Gif;
+
+        let mut audio = Self::base("audio mp3");
+        audio.container = Container::Mp3;
+        audio.audio_bitrate_kbps = 192;
+
+        vec![balanced, small, gif, audio]
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ProfileFile {
+    profiles: Vec<ExportProfile>,
+}
+
+/// writes profiles as a standalone toml document (`[[profiles]]` entries).
+/// the write goes through a sibling temp file + rename, same pattern as config
+/// theme saves, so an interrupted export never leaves a half-written file.
+pub fn export_profiles_to_path(path: &Path, profiles: &[ExportProfile]) -> Result<(), AppError> {
+    for profile in profiles {
+        profile
+            .validate()
+            .map_err(|e| AppError::Env(format!("cannot export profiles: {e}")))?;
+    }
+    let doc = ProfileFile {
+        profiles: profiles.to_vec(),
+    };
+    let text = toml::to_string_pretty(&doc)
+        .map_err(|e| AppError::Env(format!("cannot serialize profiles: {e}")))?;
+    atomic_write(path, &text)
+}
+
+/// reads and validates a profiles document. malformed files are rejected whole
+/// rather than imported halfway, so the caller never ends up with a mysterious subset.
+pub fn import_profiles_from_path(path: &Path) -> Result<Vec<ExportProfile>, AppError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| AppError::Env(format!("cannot read profiles {}: {e}", path.display())))?;
+    let doc: ProfileFile = toml::from_str(&text)
+        .map_err(|e| AppError::Env(format!("cannot parse profiles {}: {e}", path.display())))?;
+    for profile in &doc.profiles {
+        profile
+            .validate()
+            .map_err(|e| AppError::Env(format!("invalid profile in {}: {e}", path.display())))?;
+    }
+    Ok(doc.profiles)
+}
+
+/// appends imported profiles, renaming on collision (`name`, `name (2)`, ...).
+/// collisions are compared case-insensitively because filesystems and humans both are.
+/// returns how many profiles were added.
+pub fn merge_imported(existing: &mut Vec<ExportProfile>, imported: Vec<ExportProfile>) -> usize {
+    let mut added = 0;
+    for mut profile in imported {
+        let base_name = profile.name.trim().to_string();
+        let mut candidate = base_name.clone();
+        let mut suffix = 2u32;
+        while existing
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(&candidate))
+        {
+            candidate = format!("{base_name} ({suffix})");
+            suffix += 1;
+        }
+        profile.name = candidate;
+        existing.push(profile);
+        added += 1;
+    }
+    added
+}
+
+/// same-directory temp file + rename. i keep this local instead of sharing config's
+/// writer because profile export must never touch the main config file.
+fn atomic_write(path: &Path, contents: &str) -> Result<(), AppError> {
+    let path_buf = path.to_path_buf();
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|source| AppError::ConfigWrite {
+            path: path_buf.clone(),
+            source,
+        })?;
+    }
+    let nonce = PROFILE_TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+    let temp_path = path_with_suffix(path, &format!("{}.{}.tmp", std::process::id(), nonce));
+    let result = (|| {
+        use std::io::Write;
+        let mut temp = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)?;
+        temp.write_all(contents.as_bytes())?;
+        temp.sync_all()?;
+        std::fs::rename(&temp_path, path)?;
+        Ok::<(), std::io::Error>(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+    }
+    result.map_err(|source| AppError::ConfigWrite {
+        path: path_buf,
+        source,
+    })
+}
+
+fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "profiles".into());
+    name.push('.');
+    name.push_str(suffix);
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
+        _ => PathBuf::from(name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "lazyframe-profile-test-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        dir
+    }
+
+    #[test]
+    fn export_import_round_trip_preserves_profiles() {
+        let dir = temp_dir("round-trip");
+        let path = dir.join("profiles.toml");
+        let profiles: Vec<ExportProfile> = ExportProfile::builtins().into_iter().take(2).collect();
+        export_profiles_to_path(&path, &profiles).expect("export");
+        let imported = import_profiles_from_path(&path).expect("import");
+        assert_eq!(imported, profiles);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn malformed_import_is_rejected_whole() {
+        let dir = temp_dir("malformed");
+        let path = dir.join("profiles.toml");
+        std::fs::write(&path, "not = [valid").expect("write bad file");
+        assert!(import_profiles_from_path(&path).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn merge_renames_on_case_insensitive_collision() {
+        let mut existing = vec![ExportProfile::base("Discord")];
+        let imported = vec![ExportProfile::base("discord"), ExportProfile::base("other")];
+        let added = merge_imported(&mut existing, imported);
+        assert_eq!(added, 2);
+        assert_eq!(existing[1].name, "discord (2)");
+        assert_eq!(existing[2].name, "other");
+    }
+
+    #[test]
+    fn apply_clamps_crop_and_preserves_trim() {
+        use crate::ffmpeg::plan::{CropBox, TimestampSec};
+        let mut profile = ExportProfile::base("cropped");
+        profile.crop = Some(CropBox {
+            x: 900,
+            y: 0,
+            w: 4000,
+            h: 2000,
+        });
+        let mut settings = crate::config::Config::default().initial_settings(42.0);
+        settings.start = TimestampSec(3.0);
+        settings.end = TimestampSec(9.0);
+        profile.apply_to(&mut settings, 1280, 720);
+        assert_eq!(settings.start, TimestampSec(3.0));
+        let crop = settings.crop.expect("crop");
+        assert!(crop.x + crop.w <= 1280);
+        assert!(crop.y + crop.h <= 720);
+    }
+}

@@ -46,6 +46,7 @@ pub struct Config {
     pub trim_mode: TrimMode,
     pub keep_subtitles: bool,
     pub loudnorm: bool,
+    pub profiles: Vec<crate::profile::ExportProfile>,
 }
 
 impl Default for Config {
@@ -72,6 +73,7 @@ impl Default for Config {
             trim_mode: TrimMode::Fast,
             keep_subtitles: true,
             loudnorm: false,
+            profiles: Vec::new(),
             presets: vec![
                 SizePreset {
                     label: "discord".into(),
@@ -197,6 +199,87 @@ impl Config {
         })
     }
 
+    /// persists user profiles into the main config file, preserving other sections.
+    /// an invalid existing file is refused rather than replaced, same as theme saves.
+    pub fn save_profiles(&self) -> Result<(), AppError> {
+        let Some(path) = Self::default_path() else {
+            return Ok(());
+        };
+        self.save_profiles_to_path(&path)
+    }
+
+    fn save_profiles_to_path(&self, path: &Path) -> Result<(), AppError> {
+        let path_buf = path.to_path_buf();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| AppError::ConfigWrite {
+                path: path_buf.clone(),
+                source,
+            })?;
+        }
+        let existing = match std::fs::read_to_string(path) {
+            Ok(existing) => existing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(source) => {
+                return Err(AppError::ConfigRead {
+                    path: path_buf,
+                    source,
+                });
+            }
+        };
+        let updated = if existing.trim().is_empty() {
+            let doc =
+                toml::Value::try_from(&self.profiles).map_err(|error| AppError::ConfigWrite {
+                    path: path_buf.clone(),
+                    source: std::io::Error::other(error),
+                })?;
+            let mut tbl = toml::Table::new();
+            tbl.insert("profiles".into(), doc);
+            toml::to_string_pretty(&tbl).map_err(|error| AppError::ConfigWrite {
+                path: path_buf.clone(),
+                source: std::io::Error::other(error),
+            })?
+        } else if let Ok(mut tbl) = toml::from_str::<toml::Table>(&existing) {
+            let doc =
+                toml::Value::try_from(&self.profiles).map_err(|error| AppError::ConfigWrite {
+                    path: path_buf.clone(),
+                    source: std::io::Error::other(error),
+                })?;
+            tbl.insert("profiles".into(), doc);
+            toml::to_string_pretty(&tbl).map_err(|error| AppError::ConfigWrite {
+                path: path_buf.clone(),
+                source: std::io::Error::other(error),
+            })?
+        } else {
+            return Err(AppError::ConfigWrite {
+                path: path_buf,
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "refusing to replace an invalid config file",
+                ),
+            });
+        };
+        let nonce = CONFIG_TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+        let temp_path = path.with_extension(format!("toml.{}.{}.tmp", std::process::id(), nonce));
+        let result = (|| {
+            use std::io::Write;
+            let mut temp = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp_path)?;
+            temp.write_all(updated.as_bytes())?;
+            temp.sync_all()?;
+            std::fs::rename(&temp_path, path)?;
+            Ok::<(), std::io::Error>(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+        }
+        result.map_err(|source| AppError::ConfigWrite {
+            path: path_buf,
+            source,
+        })
+    }
+
     /// builds initial `Settings` from config defaults and the probed file duration.
     pub fn initial_settings(&self, duration_sec: f64) -> Settings {
         Settings {
@@ -296,11 +379,30 @@ pub fn parse_str(input: &str) -> (Config, Vec<String>) {
             "output" => merge_output(&mut cfg, val, &mut warnings),
             "scrub" => merge_scrub(&mut cfg, val, &mut warnings),
             "size" => merge_size(&mut cfg, val, &mut warnings),
+            "profiles" => merge_profiles(&mut cfg, val, &mut warnings),
             other => warnings.push(format!("config: unknown key {other}")),
         }
     }
 
     (cfg, warnings)
+}
+
+fn merge_profiles(cfg: &mut Config, val: toml::Value, warnings: &mut Vec<String>) {
+    match val.try_into::<Vec<crate::profile::ExportProfile>>() {
+        Ok(parsed) => {
+            let mut kept = Vec::new();
+            for profile in parsed {
+                match profile.validate() {
+                    Ok(()) => kept.push(profile),
+                    Err(e) => warnings.push(format!("config: dropped profile: {e}")),
+                }
+            }
+            if !kept.is_empty() {
+                cfg.profiles = kept;
+            }
+        }
+        Err(e) => warnings.push(format!("config: bad profiles: {e}")),
+    }
 }
 
 fn merge_ui(cfg: &mut Config, val: toml::Value, warnings: &mut Vec<String>) {

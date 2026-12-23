@@ -420,7 +420,9 @@ impl RenderJob {
             let mut total_size_bytes = 0u64;
             let mut outputs = Vec::with_capacity(installs_bg.len());
             for (_, final_output) in &installs_bg {
-                total_size_bytes += std::fs::metadata(final_output).map(|m| m.len()).unwrap_or(0);
+                total_size_bytes += std::fs::metadata(final_output)
+                    .map(|m| m.len())
+                    .unwrap_or(0);
                 outputs.push(final_output.clone());
             }
             if outputs.len() == 1 {

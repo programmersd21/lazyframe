@@ -430,11 +430,7 @@ fn transform_filters(rotation: Rotation, flip: Flip) -> Vec<String> {
 /// builds the concat-demuxer command that joins already-rendered segment files.
 /// segments were encoded with identical settings, so stream copy is safe here;
 /// `-safe 0` is required because part paths are absolute and live outside the cwd.
-pub fn build_concat_command(
-    list_path: &Path,
-    output: &Path,
-    weight: f64,
-) -> FfmpegCommand {
+pub fn build_concat_command(list_path: &Path, output: &Path, weight: f64) -> FfmpegCommand {
     let mut argv: Vec<String> = Vec::with_capacity(14);
     argv.push("ffmpeg".into());
     argv.push("-hide_banner".into());

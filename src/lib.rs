@@ -11,6 +11,7 @@ pub mod error;
 pub mod event;
 pub mod ffmpeg;
 pub mod media;
+pub mod profile;
 pub mod theme;
 pub mod timecode;
 pub mod ui;

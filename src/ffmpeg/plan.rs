@@ -353,9 +353,11 @@ impl Container {
             Container::Mkv => !codec.is_empty(),
             Container::Mp4 | Container::Mov => matches!(codec, "mov_text" | "webvtt"),
             Container::Webm => codec == "webvtt",
-            Container::Gif | Container::Mp3 | Container::Flac | Container::Opus | Container::M4a => {
-                false
-            }
+            Container::Gif
+            | Container::Mp3
+            | Container::Flac
+            | Container::Opus
+            | Container::M4a => false,
         }
     }
 
