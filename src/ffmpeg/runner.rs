@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::thread::JoinHandle;
@@ -433,7 +433,7 @@ impl RenderJob {
                         ));
                         break;
                     }
-                    let backup = backup_path(final_output, backups.len());
+                    let backup = backup_path(final_output);
                     if let Err(e) = std::fs::rename(final_output, &backup) {
                         install_error = Some((
                             format!("failed to move existing output aside: {e}"),
@@ -453,13 +453,19 @@ impl RenderJob {
                 created.push(final_output.clone());
             }
 
-            if let Some((reason, stderr_tail)) = install_error {
-                for path in &created {
-                    let _ = std::fs::remove_file(path);
-                }
-                for (backup, final_output) in backups.iter().rev() {
-                    let _ = std::fs::rename(backup, final_output);
-                }
+            if let Some((reason, mut stderr_tail)) = install_error {
+                let rollback_errors = rollback_installs(&created, &backups);
+                // a failed rollback is not a footnote: the user's previous file may
+                // still exist under a backup name, so say where and keep it there.
+                let reason = if rollback_errors.is_empty() {
+                    reason
+                } else {
+                    format!(
+                        "{reason}; rollback incomplete: {}",
+                        rollback_errors.join("; ")
+                    )
+                };
+                stderr_tail.extend(rollback_errors);
                 cleanup_all(&temps_bg, &intermediates_bg, passlog_bg.as_deref());
                 let _ = tx.send(RenderEvent::Failed {
                     reason,
@@ -599,17 +605,54 @@ fn verify_media_output(path: &Path) -> Result<(), String> {
 }
 
 /// hidden sibling name used to hold a destination while its replacement installs.
-/// unique per process and slot so a crashed earlier run's backup is never reused.
-fn backup_path(final_output: &Path, slot: usize) -> PathBuf {
+/// a process-wide counter plus the pid makes collisions with a crashed earlier
+/// run's leftover backup practically impossible, and the existence check closes
+/// the remaining gap without ever renaming onto (and clobbering) an old backup.
+fn backup_path(final_output: &Path) -> PathBuf {
+    static BACKUP_NONCE: AtomicU64 = AtomicU64::new(0);
     let name = final_output
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "output".into());
-    let backup_name = format!(".{name}.lazyframe-backup-{}-{slot}", std::process::id());
-    match final_output.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(backup_name),
-        _ => PathBuf::from(backup_name),
+    let parent = match final_output.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    loop {
+        let nonce = BACKUP_NONCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(
+            ".{name}.lazyframe-backup-{}-{nonce}",
+            std::process::id()
+        ));
+        if !candidate.exists() {
+            return candidate;
+        }
     }
+}
+
+/// undoes a failed install, newest first. returns one message per operation that
+/// could not be undone; an unrestorable backup is left on disk on purpose so the
+/// user's previous output is never deleted just because restoring it failed.
+fn rollback_installs(created: &[PathBuf], backups: &[(PathBuf, PathBuf)]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for path in created.iter().rev() {
+        if let Err(e) = std::fs::remove_file(path) {
+            errors.push(format!(
+                "could not remove partially installed {}: {e}",
+                path.display()
+            ));
+        }
+    }
+    for (backup, final_output) in backups.iter().rev() {
+        if let Err(e) = std::fs::rename(backup, final_output) {
+            errors.push(format!(
+                "could not restore previous output {} (kept at {}): {e}",
+                final_output.display(),
+                backup.display()
+            ));
+        }
+    }
+    errors
 }
 
 fn cleanup_all(temps: &[PathBuf], intermediates: &[PathBuf], passlog_dir: Option<&Path>) {
@@ -634,5 +677,83 @@ fn cleanup_intermediates(paths: &[PathBuf], passlog_dir: Option<&Path>) {
         && dir.exists()
     {
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::{backup_path, rollback_installs};
+    use std::path::PathBuf;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "lazyframe-install-test-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(std::fs::create_dir_all(&root).is_ok());
+        root
+    }
+
+    #[test]
+    fn backup_paths_never_collide_with_existing_files() {
+        let root = temp_root("backup-collision");
+        let final_output = root.join("clip.mp4");
+        let first = backup_path(&final_output);
+        assert!(std::fs::write(&first, b"stale backup from a crashed run").is_ok());
+        let second = backup_path(&final_output);
+        assert_ne!(first, second, "must step over an existing backup");
+        assert!(!second.exists());
+        assert_eq!(second.parent(), final_output.parent());
+        assert!(second.file_name().is_some_and(|n| {
+            n.to_string_lossy()
+                .starts_with(".clip.mp4.lazyframe-backup-")
+        }));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rollback_reports_unrestorable_backup_and_keeps_it() {
+        let root = temp_root("rollback-failure");
+        let final_output = root.join("clip.mp4");
+        let backup = root.join(".clip.mp4.lazyframe-backup-test");
+        assert!(std::fs::write(&backup, b"precious old output").is_ok());
+        // a non-empty directory at the destination makes the restore rename fail.
+        assert!(std::fs::create_dir_all(final_output.join("blocker")).is_ok());
+
+        let errors = rollback_installs(&[], &[(backup.clone(), final_output.clone())]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("could not restore previous output"));
+        assert!(
+            errors[0].contains(&backup.to_string_lossy().into_owned()),
+            "the message must name where the old output still lives: {}",
+            errors[0]
+        );
+        assert!(backup.exists(), "failed restore must preserve the backup");
+        assert_eq!(
+            std::fs::read(&backup).ok(),
+            Some(b"precious old output".to_vec())
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rollback_removes_partial_installs_and_restores_backups() {
+        let root = temp_root("rollback-ok");
+        let final_output = root.join("clip.mp4");
+        let backup = root.join(".clip.mp4.lazyframe-backup-ok");
+        let created = root.join("other.mp4");
+        assert!(std::fs::write(&backup, b"old").is_ok());
+        assert!(std::fs::write(&created, b"new").is_ok());
+        assert!(std::fs::write(&final_output, b"new").is_ok());
+
+        let errors = rollback_installs(
+            std::slice::from_ref(&created),
+            &[(backup, final_output.clone())],
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(!created.exists());
+        assert_eq!(std::fs::read(&final_output).ok(), Some(b"old".to_vec()));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

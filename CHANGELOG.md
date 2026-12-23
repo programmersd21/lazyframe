@@ -24,6 +24,7 @@ notable user-facing changes are recorded here. versions follow the [Semantic Ver
 - confirmed overwrites now actually replace the destination: previously the prompt accepted `y` and the install step then failed with "output already exists". replacement is transactional now: the old file is renamed to a backup, the new one linked into place, and the backup restored if anything fails, so an overwrite can never lose the previous output.
 - multi-file installs roll back as a unit: if the third segment file cannot be installed, the first two are removed again instead of leaving a mixed set.
 - temporary-file cleanup after a successful install is best-effort and no longer reports the render as failed when the output is already on disk.
+- a rollback that cannot fully undo an install now reports each failure (including where the previous output is preserved) instead of silently leaving it stranded under a hidden backup name; backup paths are collision-safe.
 - sub-frame renders (a trim that missed every frame) are rejected before install instead of opening as a black file in players.
 
 ### verification
