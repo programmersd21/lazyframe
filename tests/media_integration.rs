@@ -56,6 +56,7 @@ fn command(argv: Vec<String>) -> FfmpegCommand {
         argv,
         label: "integration render".into(),
         weight: 1.0,
+        expected_duration_sec: 0.0,
     }
 }
 
@@ -64,6 +65,7 @@ fn wait_for_event(job: &RenderJob) -> RenderEvent {
     loop {
         match job.rx.recv_timeout(Duration::from_millis(100)) {
             Ok(event @ RenderEvent::Finished { .. })
+            | Ok(event @ RenderEvent::FinishedMany { .. })
             | Ok(event @ RenderEvent::Cancelled)
             | Ok(event @ RenderEvent::Failed { .. }) => return event,
             Ok(RenderEvent::Progress { .. }) => {}
@@ -811,4 +813,339 @@ fn two_pass_encoding_renders_a_valid_output() {
         .parse::<f64>()
         .expect("numeric two-pass duration");
     assert!((0.8..=1.2).contains(&duration));
+}
+
+fn generate_av_fixture(path: &Path, secs: u32) {
+    let generated = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("testsrc2=size=320x180:rate=24:duration={secs}"),
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("sine=frequency=440:sample_rate=48000:duration={secs}"),
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+        ])
+        .arg(path)
+        .status()
+        .expect("generate av fixture");
+    assert!(generated.success());
+}
+
+fn probe_duration(path: &Path) -> f64 {
+    probe(path)["format"]["duration"]
+        .as_str()
+        .expect("duration")
+        .parse()
+        .expect("numeric duration")
+}
+
+fn first_frame_mean_rgb(path: &Path) -> (f64, f64, f64) {
+    let out = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            "0.05",
+            "-i",
+        ])
+        .arg(path)
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+        .output()
+        .expect("extract frame");
+    assert!(out.status.success());
+    let px = out.stdout.as_chunks::<3>().0;
+    assert!(!px.is_empty());
+    let n = px.len() as f64;
+    (
+        px.iter().map(|p| p[0] as f64).sum::<f64>() / n,
+        px.iter().map(|p| p[1] as f64).sum::<f64>() / n,
+        px.iter().map(|p| p[2] as f64).sum::<f64>() / n,
+    )
+}
+
+#[test]
+fn separate_segment_exports_render_valid_files() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    use lazyframe::ffmpeg::plan::{TimeRange, TrimMode};
+    use lazyframe::ffmpeg::segments::{build_separate_export, segment_final_paths};
+
+    let dir = TestDir::new();
+    let input = dir.path("segments-source.mp4");
+    generate_av_fixture(&input, 3);
+    let meta = probe_file(&input).expect("probe segment source");
+    let mut settings = settings_for(&meta);
+    settings.trim_mode = TrimMode::Accurate;
+    settings.segments = vec![
+        TimeRange::new(0.2, 1.0).expect("range"),
+        TimeRange::new(1.5, 2.2).expect("range"),
+    ];
+    let finals = segment_final_paths(&input, &dir.0, "mp4", 2);
+    let temps: Vec<_> = finals
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            (
+                dir.path(&format!("part{i}.tmp.mp4")),
+                f.clone(),
+            )
+        })
+        .collect();
+    let export = build_separate_export(
+        &settings,
+        &meta,
+        &Capabilities::default(),
+        0,
+        &input,
+        &temps,
+        None,
+    )
+    .expect("build separate export");
+    let job = RenderJob::spawn_outputs(
+        export.commands,
+        export.installs,
+        export.intermediates,
+        None,
+        export.total_duration_sec,
+    );
+    let event = wait_for_event(&job);
+    assert!(
+        matches!(event, RenderEvent::FinishedMany { ref outputs, .. } if outputs.len() == 2),
+        "{event:?}"
+    );
+    for (final_path, expected) in finals.iter().zip([0.8, 0.7]) {
+        assert!(final_path.is_file(), "missing {}", final_path.display());
+        let duration = probe_duration(final_path);
+        assert!(
+            (duration - expected).abs() < 0.25,
+            "{final_path:?} duration {duration} vs expected {expected}"
+        );
+    }
+}
+
+#[test]
+fn concat_export_joins_segments_into_one_valid_file() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    use lazyframe::ffmpeg::plan::{TimeRange, TrimMode};
+    use lazyframe::ffmpeg::segments::{build_concat_export, concat_list_contents};
+
+    let dir = TestDir::new();
+    let input = dir.path("concat-source.mp4");
+    generate_av_fixture(&input, 3);
+    let meta = probe_file(&input).expect("probe concat source");
+    let mut settings = settings_for(&meta);
+    settings.trim_mode = TrimMode::Accurate;
+    settings.segments = vec![
+        TimeRange::new(0.2, 1.0).expect("range"),
+        TimeRange::new(1.5, 2.2).expect("range"),
+    ];
+    let parts_dir = dir.path("parts");
+    fs::create_dir_all(&parts_dir).expect("create parts dir");
+    let list_path = dir.path("concat.txt");
+    let parts: Vec<_> = (0..2).map(|i| parts_dir.join(format!("part{i:02}.mp4"))).collect();
+    fs::write(&list_path, concat_list_contents(&parts)).expect("write concat list");
+    let final_temp = dir.path("joined.tmp.mp4");
+    let final_output = dir.path("joined.mp4");
+    let export = build_concat_export(
+        &settings,
+        &meta,
+        &Capabilities::default(),
+        0,
+        &input,
+        &parts_dir,
+        "mp4",
+        &list_path,
+        &final_temp,
+        &final_output,
+        None,
+    )
+    .expect("build concat export");
+    let job = RenderJob::spawn_outputs(
+        export.commands,
+        export.installs,
+        export.intermediates,
+        None,
+        export.total_duration_sec,
+    );
+    let event = wait_for_event(&job);
+    assert!(matches!(event, RenderEvent::Finished { .. }), "{event:?}");
+    assert!(final_output.is_file());
+    assert!(!parts_dir.exists(), "part directory must be cleaned up");
+    let duration = probe_duration(&final_output);
+    assert!((duration - 1.5).abs() < 0.35, "concat duration {duration}");
+    let streams = probe(&final_output);
+    let types: Vec<_> = streams["streams"]
+        .as_array()
+        .expect("streams")
+        .iter()
+        .filter_map(|s| s["codec_type"].as_str())
+        .collect();
+    assert!(types.contains(&"video"));
+    assert!(types.contains(&"audio"));
+}
+
+#[test]
+fn accurate_trim_starts_at_requested_frame_while_copy_starts_at_keyframe() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    use lazyframe::ffmpeg::plan::TrimMode;
+
+    let dir = TestDir::new();
+    let input = dir.path("red-then-blue.mp4");
+    let generated = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=64x64:r=10:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=64x64:r=10:d=1",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "1000",
+            // scenecut would plant a fresh keyframe at the red/blue boundary and
+            // ruin the point of this test: exactly one keyframe, at t=0.
+            "-sc_threshold",
+            "0",
+        ])
+        .arg(&input)
+        .status()
+        .expect("generate color fixture");
+    assert!(generated.success());
+    let meta = probe_file(&input).expect("probe color fixture");
+
+    let mut accurate = settings_for(&meta);
+    accurate.trim_mode = TrimMode::Accurate;
+    accurate.start = lazyframe::ffmpeg::plan::TimestampSec(1.3);
+    accurate.end = lazyframe::ffmpeg::plan::TimestampSec(1.8);
+    let accurate_out = dir.path("accurate.mp4");
+    let (event, _) = render_settings(&input, &accurate_out, &accurate, &meta, &dir);
+    assert!(matches!(event, RenderEvent::Finished { .. }), "{event:?}");
+    let (r, _, b) = first_frame_mean_rgb(&accurate_out);
+    assert!(b > r, "accurate trim should start in the blue half: r={r} b={b}");
+
+    let mut fast = settings_for(&meta);
+    fast.start = lazyframe::ffmpeg::plan::TimestampSec(1.3);
+    fast.end = lazyframe::ffmpeg::plan::TimestampSec(1.8);
+    let fast_out = dir.path("fast.mp4");
+    let (event, _) = render_settings(&input, &fast_out, &fast, &meta, &dir);
+    assert!(matches!(event, RenderEvent::Finished { .. }), "{event:?}");
+    let (r, _, b) = first_frame_mean_rgb(&fast_out);
+    assert!(
+        r > b,
+        "stream copy should start at the t=0 keyframe (red half): r={r} b={b}"
+    );
+}
+
+#[test]
+fn rotation_swaps_output_dimensions_and_subtitles_pass_through() {
+    if !ffmpeg_available() {
+        eprintln!("skipping FFmpeg integration test: ffmpeg and ffprobe are required");
+        return;
+    }
+    use lazyframe::ffmpeg::plan::Rotation;
+
+    let dir = TestDir::new();
+    let input = dir.path("landscape.mp4");
+    generate_video(&input, "320x180");
+    let meta = probe_file(&input).expect("probe rotation source");
+    let mut settings = settings_for(&meta);
+    settings.rotation = Rotation::Cw90;
+    let output = dir.path("rotated-out.mp4");
+    let (event, _) = render_settings(&input, &output, &settings, &meta, &dir);
+    assert!(matches!(event, RenderEvent::Finished { .. }), "{event:?}");
+    let rendered = probe(&output);
+    assert_eq!(rendered["streams"][0]["width"], 180);
+    assert_eq!(rendered["streams"][0]["height"], 320);
+
+    // subtitle passthrough into mkv, which stream-copies subrip fine.
+    let sub_path = dir.path("caption.srt");
+    fs::write(&sub_path, "1\n00:00:00,000 --> 00:00:00,800\nhello\n").expect("write srt");
+    let with_subs = dir.path("with-subs.mkv");
+    let made = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:d=1:r=10",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-i",
+        ])
+        .arg(&sub_path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-map",
+            "2:s:0",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            "-c:s",
+            "srt",
+        ])
+        .arg(&with_subs)
+        .status()
+        .expect("generate subtitle fixture");
+    assert!(made.success());
+    let sub_meta = probe_file(&with_subs).expect("probe subtitle fixture");
+    let mut sub_settings = settings_for(&sub_meta);
+    sub_settings.container = Container::Mkv;
+    let sub_output = dir.path("subs-out.mkv");
+    let (event, _) = render_settings(&with_subs, &sub_output, &sub_settings, &sub_meta, &dir);
+    assert!(matches!(event, RenderEvent::Finished { .. }), "{event:?}");
+    let rendered = probe(&sub_output);
+    let types: Vec<_> = rendered["streams"]
+        .as_array()
+        .expect("streams")
+        .iter()
+        .filter_map(|s| s["codec_type"].as_str())
+        .collect();
+    assert!(
+        types.contains(&"subtitle"),
+        "subtitle stream missing from output: {types:?}"
+    );
 }

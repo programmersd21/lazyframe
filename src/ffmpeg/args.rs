@@ -20,6 +20,10 @@ pub struct FfmpegCommand {
     pub label: String,
     /// fraction of total render progress owned by this command (sums to 1.0).
     pub weight: f64,
+    /// media duration this command should produce, in seconds. the runner divides
+    /// progress out_time by this instead of one job-wide duration, which keeps
+    /// multi-segment jobs honest (each part restarts its timestamps at zero).
+    pub expected_duration_sec: f64,
 }
 
 /// concrete paths and trim bounds required to turn an `EncodePlan` into argv.
@@ -392,6 +396,7 @@ fn build_single(
         argv,
         label: label.to_string(),
         weight,
+        expected_duration_sec: spec.duration_sec,
     }
 }
 
@@ -453,5 +458,6 @@ pub fn build_concat_command(
         argv,
         label: "concat segments".into(),
         weight,
+        expected_duration_sec: 0.0,
     }
 }

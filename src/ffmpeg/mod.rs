@@ -7,3 +7,4 @@ pub mod plan;
 pub mod probe;
 pub mod quote;
 pub mod runner;
+pub mod segments;

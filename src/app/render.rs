@@ -164,6 +164,27 @@ impl App {
                         self.render_progress = None;
                         finished_job = true;
                     }
+                    RenderEvent::FinishedMany {
+                        outputs,
+                        total_size_bytes,
+                    } => {
+                        let label = outputs
+                            .first()
+                            .and_then(|p| p.parent())
+                            .map(|dir| {
+                                dir.file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| dir.to_string_lossy().into_owned())
+                            })
+                            .unwrap_or_else(|| "segments".into());
+                        self.render_outcome = Some(RenderOutcome::Done {
+                            filename: format!("{} segment files in {label}", outputs.len()),
+                            size_bytes: total_size_bytes,
+                            until: Instant::now() + Duration::from_secs(6),
+                        });
+                        self.render_progress = None;
+                        finished_job = true;
+                    }
                     RenderEvent::Cancelled => {
                         self.render_progress = None;
                         cancelled_toast = true;

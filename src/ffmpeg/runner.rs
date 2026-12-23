@@ -33,6 +33,11 @@ pub enum RenderEvent {
         output: PathBuf,
         size_bytes: u64,
     },
+    /// several segment files installed by one job (separate-exports mode).
+    FinishedMany {
+        outputs: Vec<PathBuf>,
+        total_size_bytes: u64,
+    },
     Cancelled,
     Failed {
         reason: String,
@@ -127,7 +132,8 @@ pub fn compute_fraction(
 pub struct RenderJob {
     pub rx: mpsc::Receiver<RenderEvent>,
     cancel: Arc<AtomicBool>,
-    temp_output: PathBuf,
+    temp_outputs: Vec<PathBuf>,
+    intermediates: Vec<PathBuf>,
     passlog_dir: Option<PathBuf>,
     finished: Arc<AtomicBool>,
     child_slot: Arc<Mutex<Option<Child>>>,
@@ -143,6 +149,25 @@ impl RenderJob {
         passlog_dir: Option<PathBuf>,
         duration_sec: f64,
     ) -> Self {
+        Self::spawn_outputs(
+            commands,
+            vec![(temp_output, final_output)],
+            Vec::new(),
+            passlog_dir,
+            duration_sec,
+        )
+    }
+
+    /// multi-install variant for segment exports. every (temp, final) pair is hard-linked
+    /// into place only after all commands succeed; intermediates (segment parts, concat
+    /// list, their directory) are removed whether the job ends well or not.
+    pub fn spawn_outputs(
+        commands: Vec<FfmpegCommand>,
+        installs: Vec<(PathBuf, PathBuf)>,
+        intermediates: Vec<PathBuf>,
+        passlog_dir: Option<PathBuf>,
+        duration_sec: f64,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
@@ -151,7 +176,9 @@ impl RenderJob {
         let cancel_bg = Arc::clone(&cancel);
         let finished_bg = Arc::clone(&finished);
         let child_bg = Arc::clone(&child_slot);
-        let temp_bg = temp_output.clone();
+        let temps_bg: Vec<PathBuf> = installs.iter().map(|(t, _)| t.clone()).collect();
+        let installs_bg = installs.clone();
+        let intermediates_bg = intermediates.clone();
         let passlog_bg = passlog_dir.clone();
 
         // dedicated render thread so the ui stays responsive at 60fps during multi-minute encodes.
@@ -162,7 +189,7 @@ impl RenderJob {
 
             for (idx, cmd) in commands.iter().enumerate() {
                 if cancel_bg.load(Ordering::SeqCst) {
-                    cleanup_paths(&temp_bg, passlog_bg.as_deref());
+                    cleanup_all(&temps_bg, &intermediates_bg, passlog_bg.as_deref());
                     let _ = tx.send(RenderEvent::Cancelled);
                     finished_bg.store(true, Ordering::SeqCst);
                     return;
@@ -186,7 +213,7 @@ impl RenderJob {
                 {
                     Ok(c) => c,
                     Err(e) => {
-                        cleanup_paths(&temp_bg, passlog_bg.as_deref());
+                        cleanup_all(&temps_bg, &intermediates_bg, passlog_bg.as_deref());
                         let _ = tx.send(RenderEvent::Failed {
                             reason: format!("failed to spawn ffmpeg: {e}"),
                             stderr_tail: vec![e.to_string()],
@@ -225,7 +252,7 @@ impl RenderJob {
                     if let Some(handle) = stderr_handle {
                         let _ = handle.join();
                     }
-                    cleanup_paths(&temp_bg, passlog_bg.as_deref());
+                    cleanup_all(&temps_bg, &intermediates_bg, passlog_bg.as_deref());
                     let _ = tx.send(RenderEvent::Failed {
                         reason: "ffmpeg progress output is unavailable".into(),
                         stderr_tail: Vec::new(),
@@ -239,7 +266,7 @@ impl RenderJob {
                 } else {
                     let _ = child.kill();
                     let _ = child.wait();
-                    cleanup_paths(&temp_bg, passlog_bg.as_deref());
+                    cleanup_all(&temps_bg, &intermediates_bg, passlog_bg.as_deref());
                     let _ = tx.send(RenderEvent::Failed {
                         reason: "render process state is unavailable".into(),
                         stderr_tail: Vec::new(),
@@ -270,11 +297,18 @@ impl RenderJob {
                             }
                         };
                         if let Some(snap) = parser.feed_line(&line) {
+                            // per-command durations keep segment jobs honest: each part's
+                            // out_time restarts at zero, so a job-wide total would lie.
+                            let cmd_duration = if cmd.expected_duration_sec > 0.0 {
+                                cmd.expected_duration_sec
+                            } else {
+                                duration_sec
+                            };
                             let fraction = compute_fraction(
                                 done_weight,
                                 cmd.weight,
                                 snap.out_time_us,
-                                duration_sec,
+                                cmd_duration,
                             );
                             // only show eta after 3% so early cold-start noise does not claim 400 hours.
                             let eta_secs = if fraction > 0.03 {
@@ -306,7 +340,7 @@ impl RenderJob {
                     if let Some(h) = stderr_handle {
                         let _ = h.join();
                     }
-                    cleanup_paths(&temp_bg, passlog_bg.as_deref());
+                    cleanup_all(&temps_bg, &intermediates_bg, passlog_bg.as_deref());
                     if let Some(reason) = progress_read_error {
                         let stderr_tail: Vec<String> = tail
                             .lock()
@@ -339,7 +373,7 @@ impl RenderJob {
                         .find(|l| !l.trim().is_empty())
                         .cloned()
                         .unwrap_or_else(|| "ffmpeg exited with non-zero status".into());
-                    cleanup_paths(&temp_bg, passlog_bg.as_deref());
+                    cleanup_all(&temps_bg, &intermediates_bg, passlog_bg.as_deref());
                     let _ = tx.send(RenderEvent::Failed {
                         reason,
                         stderr_tail,
@@ -355,46 +389,59 @@ impl RenderJob {
             // without a confirmation prompt, but users still own existing files.
             // Hard-link installation is atomic and fails if the destination already exists,
             // avoiding the check-then-rename race that can clobber another process's file.
-            if let Err(e) = std::fs::hard_link(&temp_bg, &final_output) {
-                cleanup_paths(&temp_bg, passlog_bg.as_deref());
-                let reason = if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    format!("output already exists: {}", final_output.display())
-                } else {
-                    format!("failed to move output into place: {e}")
-                };
-                let _ = tx.send(RenderEvent::Failed {
-                    reason,
-                    stderr_tail: vec![e.to_string()],
-                });
-                finished_bg.store(true, Ordering::SeqCst);
-                return;
+            for (temp, final_output) in &installs_bg {
+                if let Err(e) = std::fs::hard_link(temp, final_output) {
+                    cleanup_all(&temps_bg, &intermediates_bg, passlog_bg.as_deref());
+                    let reason = if e.kind() == std::io::ErrorKind::AlreadyExists {
+                        format!("output already exists: {}", final_output.display())
+                    } else {
+                        format!("failed to move output into place: {e}")
+                    };
+                    let _ = tx.send(RenderEvent::Failed {
+                        reason,
+                        stderr_tail: vec![e.to_string()],
+                    });
+                    finished_bg.store(true, Ordering::SeqCst);
+                    return;
+                }
             }
-            if let Err(e) = std::fs::remove_file(&temp_bg) {
-                let _ = tx.send(RenderEvent::Failed {
-                    reason: format!("failed to finalize output: {e}"),
-                    stderr_tail: vec![e.to_string()],
-                });
-                finished_bg.store(true, Ordering::SeqCst);
-                return;
+            for temp in &temps_bg {
+                if let Err(e) = std::fs::remove_file(temp) {
+                    let _ = tx.send(RenderEvent::Failed {
+                        reason: format!("failed to finalize output: {e}"),
+                        stderr_tail: vec![e.to_string()],
+                    });
+                    finished_bg.store(true, Ordering::SeqCst);
+                    return;
+                }
             }
 
-            if let Some(dir) = passlog_bg.as_deref() {
-                let _ = std::fs::remove_dir_all(dir);
+            cleanup_intermediates(&intermediates_bg, passlog_bg.as_deref());
+            let mut total_size_bytes = 0u64;
+            let mut outputs = Vec::with_capacity(installs_bg.len());
+            for (_, final_output) in &installs_bg {
+                total_size_bytes += std::fs::metadata(final_output).map(|m| m.len()).unwrap_or(0);
+                outputs.push(final_output.clone());
             }
-            let size_bytes = std::fs::metadata(&final_output)
-                .map(|m| m.len())
-                .unwrap_or(0);
-            let _ = tx.send(RenderEvent::Finished {
-                output: final_output,
-                size_bytes,
-            });
+            if outputs.len() == 1 {
+                let _ = tx.send(RenderEvent::Finished {
+                    output: outputs[0].clone(),
+                    size_bytes: total_size_bytes,
+                });
+            } else {
+                let _ = tx.send(RenderEvent::FinishedMany {
+                    outputs,
+                    total_size_bytes,
+                });
+            }
             finished_bg.store(true, Ordering::SeqCst);
         });
 
         Self {
             rx,
             cancel,
-            temp_output,
+            temp_outputs: installs.iter().map(|(t, _)| t.clone()).collect(),
+            intermediates,
             passlog_dir,
             finished,
             child_slot,
@@ -424,14 +471,32 @@ impl Drop for RenderJob {
         // The worker owns reaping. After it exits, no process can still write
         // these paths, so Drop can safely perform a final idempotent cleanup.
         if !self.finished.load(Ordering::SeqCst) {
-            cleanup_paths(&self.temp_output, self.passlog_dir.as_deref());
+            cleanup_all(
+                &self.temp_outputs,
+                &self.intermediates,
+                self.passlog_dir.as_deref(),
+            );
         }
     }
 }
 
-fn cleanup_paths(temp_output: &Path, passlog_dir: Option<&Path>) {
-    if temp_output.exists() {
-        let _ = std::fs::remove_file(temp_output);
+fn cleanup_all(temps: &[PathBuf], intermediates: &[PathBuf], passlog_dir: Option<&Path>) {
+    for temp in temps {
+        if temp.exists() {
+            let _ = std::fs::remove_file(temp);
+        }
+    }
+    cleanup_intermediates(intermediates, passlog_dir);
+}
+
+/// intermediates can be files (concat list) or whole directories (segment parts).
+fn cleanup_intermediates(paths: &[PathBuf], passlog_dir: Option<&Path>) {
+    for path in paths {
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(path);
+        } else if path.exists() {
+            let _ = std::fs::remove_file(path);
+        }
     }
     if let Some(dir) = passlog_dir
         && dir.exists()

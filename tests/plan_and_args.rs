@@ -291,3 +291,102 @@ fn vaapi_adds_device_and_hwupload() {
     assert!(cmds[0].contains(&"-vaapi_device".to_string()));
     assert!(cmds[0].iter().any(|t| t.contains("hwupload")));
 }
+
+#[test]
+fn accurate_trim_forces_video_and_audio_encode() {
+    use lazyframe::ffmpeg::plan::{AudioPlan, TrimMode, VideoPlan};
+    let mut s = base_settings();
+    s.trim_mode = TrimMode::Accurate;
+    let plan = resolve_plan(&s, &sample_meta(), &Capabilities::default()).expect("plan");
+    assert!(matches!(plan.video, VideoPlan::Encode { .. }));
+    assert!(matches!(plan.audio, AudioPlan::Encode { .. }));
+    assert_eq!(plan.trim_mode, TrimMode::Accurate);
+    let cmds = render_argv(&s, &sample_meta());
+    assert!(cmds[0].windows(2).any(|w| w == ["-c:v", "libx264"]));
+}
+
+#[test]
+fn rotation_and_flip_force_encode_and_emit_filters() {
+    use lazyframe::ffmpeg::plan::{Flip, Rotation, VideoPlan};
+    let mut s = base_settings();
+    s.rotation = Rotation::Cw90;
+    s.flip = Flip::Horizontal;
+    let plan = resolve_plan(&s, &sample_meta(), &Capabilities::default()).expect("plan");
+    assert!(matches!(plan.video, VideoPlan::Encode { .. }));
+    assert_eq!(plan.rotation, Rotation::Cw90);
+    let cmds = render_argv(&s, &sample_meta());
+    let vf = cmds[0]
+        .windows(2)
+        .find(|w| w[0] == "-vf")
+        .map(|w| w[1].clone())
+        .expect("-vf");
+    assert!(vf.starts_with("transpose=1,hflip"), "{vf}");
+}
+
+#[test]
+fn subtitle_passthrough_maps_compatible_and_notes_dropped() {
+    use lazyframe::ffmpeg::probe::MediaStream;
+    let mut meta = sample_meta();
+    meta.streams = vec![
+        MediaStream {
+            index: 2,
+            kind: "subtitle".into(),
+            codec: Some("mov_text".into()),
+            language: Some("eng".into()),
+            title: None,
+            default: true,
+        },
+        MediaStream {
+            index: 3,
+            kind: "subtitle".into(),
+            codec: Some("hdmv_pgs_subtitle".into()),
+            language: Some("jpn".into()),
+            title: None,
+            default: false,
+        },
+    ];
+    let s = base_settings();
+    let plan = resolve_plan(&s, &meta, &Capabilities::default()).expect("plan");
+    assert_eq!(plan.subtitles, vec![2]);
+    assert!(
+        plan.note
+            .as_deref()
+            .unwrap_or("")
+            .contains("subtitle stream(s) dropped"),
+        "{:?}",
+        plan.note
+    );
+    let cmds = render_argv(&s, &meta);
+    assert!(cmds[0].windows(2).any(|w| w == ["-map", "0:2"]));
+    assert!(cmds[0].windows(2).any(|w| w == ["-c:s", "copy"]));
+    assert!(!cmds[0].contains(&"-sn".to_string()));
+}
+
+#[test]
+fn loudnorm_forces_audio_encode_and_filter() {
+    use lazyframe::ffmpeg::plan::AudioPlan;
+    let mut s = base_settings();
+    s.loudnorm = true;
+    let plan = resolve_plan(&s, &sample_meta(), &Capabilities::default()).expect("plan");
+    assert!(matches!(
+        plan.audio,
+        AudioPlan::Encode { loudnorm: true, .. }
+    ));
+    let cmds = render_argv(&s, &sample_meta());
+    assert!(cmds[0].iter().any(|t| t.contains("loudnorm=I=-16")));
+}
+
+#[test]
+fn time_range_validation_and_overlap_rules() {
+    use lazyframe::ffmpeg::plan::TimeRange;
+    let a = TimeRange::new(1.0, 2.5).expect("range");
+    assert_eq!(a.duration_sec(), 1.5);
+    assert!(a.validate(10.0).is_ok());
+    assert!(TimeRange::new(2.5, 2.5).is_none());
+    assert!(TimeRange::new(-1.0, 2.0).is_none());
+    assert!(TimeRange::new(9.0, 11.0).expect("range").validate(10.0).is_err());
+    let touching = TimeRange::new(2.5, 4.0).expect("range");
+    assert!(!a.overlaps(touching));
+    let inside = TimeRange::new(2.0, 3.0).expect("range");
+    assert!(a.overlaps(inside));
+}
